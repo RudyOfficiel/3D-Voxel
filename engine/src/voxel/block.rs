@@ -98,6 +98,17 @@ pub mod tile {
     // Effets
     pub const OUTLINE: u8 = 27;
 
+    // Objets (icônes d'inventaire, butin)
+    pub const STICK: u8 = 28;
+    pub const AXE: u8 = 29;
+    pub const PICKAXE: u8 = 30;
+    pub const SWORD: u8 = 31;
+    pub const WOOL: u8 = 32;
+    pub const SHARD: u8 = 33;
+
+    /// Nombre de tuiles peintes dans l'atlas.
+    pub const TILE_COUNT: u8 = 34;
+
     /// Dimensions de l'atlas.
     pub const ATLAS_COLS: u32 = 8;
     pub const ATLAS_ROWS: u32 = 8;

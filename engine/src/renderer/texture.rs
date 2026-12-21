@@ -396,6 +396,91 @@ pub fn generate_atlas() -> Vec<u8> {
         shade([0.06, 0.05, 0.08], if n > 700 { 1.3 } else { 1.0 })
     });
 
+    // --- Objets (icônes sur fond sombre) ---
+    let icon_bg = [0.17, 0.19, 0.24];
+    let wood = [0.72, 0.55, 0.34];
+    let steel = [0.72, 0.75, 0.80];
+    let steel_light = [0.90, 0.92, 0.96];
+    let gold = [0.80, 0.64, 0.28];
+
+    paint_tile(&mut atlas, STICK, |x, y| {
+        let n = px_hash(x, y, STICK as u32, 60);
+        if (x + y == 16 || x + y == 17) && (4..=13).contains(&x) {
+            shade(wood, if x + y == 16 { 1.08 } else { 0.88 })
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, AXE, |x, y| {
+        let handle = (x + y == 17 || x + y == 18) && (4..=13).contains(&x);
+        let blade = (9..=13).contains(&x) && (2..=6).contains(&y) && (x + y >= 13) && (x + y <= 19);
+        let edge = blade && (x == 13 || y == 2);
+        let n = px_hash(x, y, AXE as u32, 61);
+        if edge {
+            shade(steel_light, 1.0)
+        } else if blade {
+            shade(steel, 0.95)
+        } else if handle {
+            shade(wood, 1.0)
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, PICKAXE, |x, y| {
+        let handle = (7..=8).contains(&x) && (5..=14).contains(&y);
+        let head = (3..=12).contains(&x) && (3..=4).contains(&y)
+            || ((3..=4).contains(&x) || (11..=12).contains(&x)) && (5..=7).contains(&y);
+        let edge = head && (y == 3 || ((x == 3 || x == 12) && y == 7));
+        let n = px_hash(x, y, PICKAXE as u32, 62);
+        if edge {
+            shade(steel_light, 1.0)
+        } else if head {
+            shade(steel, 0.95)
+        } else if handle {
+            shade(wood, 1.0)
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, SWORD, |x, y| {
+        let blade = (x + y == 15 || x + y == 16) && (6..=11).contains(&x) && (3..=9).contains(&y);
+        let edge = blade && (x + y == 15);
+        let guard = (x + y == 17 || x + y == 18) && (4..=7).contains(&x) && (8..=11).contains(&y);
+        let grip = (x + y == 19 || x + y == 20) && (3..=5).contains(&x) && (10..=12).contains(&y);
+        let n = px_hash(x, y, SWORD as u32, 63);
+        if edge {
+            shade(steel_light, 1.0)
+        } else if blade {
+            shade(steel, 0.95)
+        } else if guard {
+            shade(gold, 1.0)
+        } else if grip {
+            shade(wood, 0.9)
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, WOOL, |x, y| {
+        let n = px_hash(x, y, WOOL as u32, 64);
+        let curl = (x / 3 + y / 3) % 2 == 0;
+        let base = if curl { [0.92, 0.88, 0.77] } else { [0.82, 0.77, 0.65] };
+        shade(base, if n < 130 { 0.92 } else { 1.0 })
+    });
+    paint_tile(&mut atlas, SHARD, |x, y| {
+        let n = px_hash(x, y, SHARD as u32, 65);
+        let cx = x as i32 - 8;
+        let cy = y as i32 - 8;
+        let shard = (cx + cy).abs() <= 2 && cx.abs() <= 6 && cy.abs() <= 6;
+        let highlight = shard && (cx + cy) <= 0 && cy < 0;
+        if highlight {
+            shade([0.88, 0.30, 0.24], 1.0)
+        } else if shard {
+            shade([0.42, 0.18, 0.52], 1.0 + n as f32 * 0.0002)
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+
     atlas
 }
 
@@ -429,10 +514,14 @@ mod tests {
             out
         };
         let mut unique = HashSet::new();
-        for index in 0..28u8 {
+        for index in 0..tile::TILE_COUNT {
             unique.insert(tile_bytes(index));
         }
-        assert_eq!(unique.len(), 28, "chaque tuile doit être unique");
+        assert_eq!(
+            unique.len(),
+            tile::TILE_COUNT as usize,
+            "chaque tuile doit être unique"
+        );
     }
 
     #[test]
