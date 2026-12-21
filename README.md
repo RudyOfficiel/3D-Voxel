@@ -7,7 +7,7 @@ moteur : un jeu d'exploration, de survie et de construction en 3D, jouable à la
 Le projet est un prototype jeune mais réel : monde procédural, chunks 16×16×16, caméra troisième personne,
 personnage animé, minage et construction de blocs, inventaire, artisanat, créatures et sauvegarde.
 
-> État : `v0.1.2` — prototype jouable. Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
+> État : `v0.1.3` — prototype jouable. Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
 
 ## Prérequis (Windows)
 
