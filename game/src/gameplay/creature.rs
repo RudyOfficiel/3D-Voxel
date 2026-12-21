@@ -358,10 +358,14 @@ impl Creatures {
         &self.list
     }
 
+    /// Utilisé par les tests et l'outillage.
+    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.list.len()
     }
 
+    /// Utilisé par les tests et l'outillage.
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
@@ -440,6 +444,7 @@ impl Creatures {
     }
 
     /// Ajoute une créature à une position précise (outils et tests).
+    #[allow(dead_code)]
     pub fn spawn_at(&mut self, kind: CreatureKind, position: Vec3) -> u32 {
         let id = self.next_id;
         self.next_id += 1;

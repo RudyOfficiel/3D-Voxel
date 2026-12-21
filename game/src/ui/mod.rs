@@ -747,3 +747,102 @@ pub fn pause_menu(
 
     action
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::Inventory;
+    use glam::Vec3;
+
+    fn raw_input() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+            ..Default::default()
+        }
+    }
+
+    /// Exécute une passe egui sans GPU. Dans l'application, `Renderer::render` applique puis vide
+    /// les deltas de textures ; ici on les vide directement (egui refuse un delta non appliqué).
+    fn run_pass(ctx: &egui::Context, ui: impl FnMut(&egui::Context)) -> egui::FullOutput {
+        let mut output = ctx.run_pass(raw_input(), ui);
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn every_screen_draws_without_panicking() {
+        let ctx = egui::Context::default();
+        let atlas = TextureId::Managed(0);
+        let saves = vec![WorldSummary {
+            dir_name: "monde-test".to_string(),
+            name: "Monde test".to_string(),
+            seed: 42,
+            saved_at: 0,
+            block_count: 3,
+        }];
+
+        // Menu principal, avec puis sans sauvegarde.
+        let mut menu_action = MenuAction::default();
+        let output = run_pass(&ctx, |ctx| {
+            menu_action = main_menu(ctx, &saves, "0.1.0", None);
+        });
+        assert!(!output.shapes.is_empty(), "le menu principal doit dessiner");
+        assert!(!menu_action.start_new && menu_action.load_world.is_none() && !menu_action.quit);
+        let output = run_pass(&ctx, |ctx| {
+            let _ = main_menu(ctx, &[], "0.1.0", Some("Impossible de charger cette sauvegarde"));
+        });
+        assert!(!output.shapes.is_empty());
+
+        // HUD complet (santé entamée, minage en cours, toast, établi à proximité).
+        let mut player = Player::new(Vec3::new(8.5, 40.0, 8.5));
+        player.inventory.add_item(ItemId::Log, 12);
+        player.inventory.add_item(ItemId::StonePickaxe, 1);
+        player.inventory.add_item(ItemId::Planks, 64);
+        player.inventory.add_item(ItemId::Planks, 64);
+        player.health = 6.0;
+        player.hurt_flash = 0.2;
+        let info = HudInfo {
+            world_name: "Monde test",
+            biome: "Forêt",
+            fps: 60.0,
+            position: [8, 40, 8],
+            near_workbench: true,
+            locked: true,
+            mining_progress: Some(0.4),
+            toast: Some("Bienvenue dans les Terres de l'Aube !"),
+            target_name: Some("Terre"),
+            message: Some("Partie sauvegardée"),
+        };
+        let output = run_pass(&ctx, |ctx| {
+            hud(ctx, atlas, &player, &info);
+        });
+        assert!(output.shapes.len() > 20, "le HUD doit produire de nombreuses formes");
+
+        // Inventaire et artisanat.
+        let output = run_pass(&ctx, |ctx| {
+            let action = inventory_window(ctx, atlas, &mut player.inventory, false);
+            assert!(!action.close && action.craft.is_none());
+        });
+        assert!(!output.shapes.is_empty());
+
+        // Menu pause.
+        let output = run_pass(&ctx, |ctx| {
+            let action = pause_menu(ctx, "Monde test", 42, Some("Partie sauvegardée"));
+            assert!(!action.resume && !action.save && !action.quit_to_menu && !action.quit_game);
+        });
+        assert!(!output.shapes.is_empty());
+        let _ = Inventory::new();
+    }
+
+    #[test]
+    fn atlas_uv_stays_inside_the_atlas() {
+        for index in 0..tile::TILE_COUNT {
+            let uv = atlas_tile_uv(index);
+            assert!(
+                uv.min.x >= 0.0 && uv.min.y >= 0.0 && uv.max.x <= 1.0 && uv.max.y <= 1.0,
+                "tuile {index} hors atlas : {uv:?}"
+            );
+            assert!((uv.width() - 16.0 / 128.0).abs() < 1e-5);
+        }
+    }
+}

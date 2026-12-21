@@ -356,9 +356,7 @@ impl GameApp {
             session.autosave_timer += dt;
             if session.autosave_timer >= AUTOSAVE_INTERVAL {
                 session.autosave_timer = 0.0;
-                if session.dir_name.is_some() {
-                    save_session(session, &self.saves);
-                }
+                save_session(session, &self.saves);
             }
 
             if session.input_locked() {
@@ -483,7 +481,7 @@ impl GameApp {
         let mut menu_action = ui::MenuAction::default();
         let mut pause_action = ui::PauseAction::default();
         let mut inventory_action = ui::InventoryAction::default();
-        let ui_frame = {
+        let mut ui_frame = {
             let egui_host = self.egui.as_mut().expect("egui");
             let saves = &self.worlds;
             let menu_message = self.menu_message.as_deref();
@@ -551,6 +549,7 @@ impl GameApp {
                     scene_changed = self.session.is_some();
                 } else if menu_action.quit {
                     self.save_on_exit();
+                    ui_frame.textures_delta.clear();
                     event_loop.exit();
                     self.input.end_frame();
                     return;
@@ -600,6 +599,7 @@ impl GameApp {
                     scene_changed = true;
                 }
                 if exit_after {
+                    ui_frame.textures_delta.clear();
                     event_loop.exit();
                     self.input.end_frame();
                     return;
@@ -612,20 +612,21 @@ impl GameApp {
         }
 
         if scene_changed {
+            ui_frame.textures_delta.clear();
             window.request_redraw();
             self.input.end_frame();
             return;
         }
 
         // --- 5. Rendu ---
-        let frame = FrameData {
-            camera: camera_frame,
-            entities: Some(&entity_mesh),
-            ui: Some(&ui_frame),
-        };
         {
+            let frame = FrameData {
+                camera: camera_frame,
+                entities: Some(&entity_mesh),
+                ui: Some(&mut ui_frame),
+            };
             let renderer = self.renderer.as_mut().expect("renderer");
-            if let Err(err) = renderer.render(&frame) {
+            if let Err(err) = renderer.render(frame) {
                 log::error!("erreur de rendu : {err}");
             }
         }

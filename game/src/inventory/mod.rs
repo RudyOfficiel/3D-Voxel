@@ -30,7 +30,8 @@ pub enum ItemId {
 }
 
 impl ItemId {
-    /// Tous les objets, dans l'ordre d'affichage.
+    /// Tous les objets, dans l'ordre d'affichage (tests et outillage).
+    #[allow(dead_code)]
     pub const ALL: [ItemId; 13] = [
         ItemId::Dirt,
         ItemId::Stone,
@@ -266,6 +267,8 @@ impl Inventory {
     }
 
     /// Remplace une case (chargement, outils).
+    /// Utilisé par les tests et l'outillage.
+    #[allow(dead_code)]
     pub fn set_slot(&mut self, index: usize, stack: Option<ItemStack>) {
         if let Some(slot) = self.slots.get_mut(index) {
             *slot = stack;
