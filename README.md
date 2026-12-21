@@ -119,7 +119,7 @@ Dernière exécution dans l'environnement de développement (conteneur Linux, sa
 
 | Commande | Résultat |
 | --- | --- |
-| `cargo test --workspace --features aube-engine/noop` | 80 tests moteur + 2 tests noop + 53 tests jeu : **135 réussis, 0 échec** |
+| `cargo test --workspace --features aube-engine/noop` | 84 tests moteur + 2 tests noop + 54 tests jeu : **140 réussis, 0 échec** |
 | `cargo build --release -p aube-game` | binaire `target/release/astralith` produit (Linux) |
 | `cargo clippy --workspace --all-targets --features aube-engine/noop` | 0 erreur (avertissements de style déjà présents) |
 
@@ -130,7 +130,7 @@ testé par GitHub Actions, mais il n'est pas lancé depuis cet environnement).
 
 ## Données locales
 
-- `aube_config.toml` : configuration (fenêtre, graphismes, sensibilité), créée au premier lancement.
+- `aube_config.toml` : configuration (fenêtre, graphismes, sensibilité), écrite au premier lancement puis relue à chaque démarrage.
 - `saves\<monde>\` : `world.json` (métadonnées + empreinte CRC), `blocks.bin` (blocs modifiés),
   `player.json` (position, inventaire, santé). Les écritures sont atomiques et une copie `.bak` est conservée.
 

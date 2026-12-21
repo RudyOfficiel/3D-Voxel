@@ -5,7 +5,7 @@ members = ["engine", "game"]
 [workspace.package]
 version = "0.1.2"
 edition = "2024"
-repository = "https://github.com/RudyOfficiel/aube-engine"
+repository = "https://github.com/RudyOfficiel/3D-Voxel"
 authors = ["Aube Engine contributors"]
 
 [workspace.dependencies]

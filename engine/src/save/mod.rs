@@ -79,6 +79,19 @@ pub fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+/// Vrai si `name` est un nom de dossier interdit sous Windows (`CON`, `PRN`, `AUX`, `NUL`,
+/// `COM1` à `COM9`, `LPT1` à `LPT9`), quelle que soit la casse.
+fn is_windows_reserved_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix("com").or_else(|| lower.strip_prefix("lpt")) else {
+        return false;
+    };
+    rest.len() == 1 && matches!(rest.as_bytes()[0], b'1'..=b'9')
+}
+
 /// Gestionnaire des sauvegardes dans un dossier racine (`saves/` par défaut).
 #[derive(Debug, Clone)]
 pub struct SaveManager {
@@ -95,6 +108,8 @@ impl SaveManager {
     }
 
     /// Transforme un nom de monde en nom de dossier sûr (minuscules ASCII sans accents, tirets).
+    /// Les noms de périphériques interdits sous Windows (`con`, `aux`, `nul`, `com1`…) sont
+    /// préfixés par `monde-`.
     pub fn slug_for(name: &str) -> String {
         let mut slug = String::new();
         let mut last_dash = false;
@@ -136,6 +151,8 @@ impl SaveManager {
         }
         if slug.is_empty() {
             "monde".to_string()
+        } else if is_windows_reserved_name(&slug) {
+            format!("monde-{slug}")
         } else {
             slug
         }
@@ -450,6 +467,40 @@ mod tests {
         assert_eq!(SaveManager::slug_for("Cœur d'Aube"), "coeur-d-aube");
         assert_eq!(SaveManager::slug_for("   "), "monde");
         assert_eq!(SaveManager::slug_for("Aube 2026"), "aube-2026");
+    }
+
+    #[test]
+    fn slug_avoids_windows_reserved_names() {
+        assert_eq!(SaveManager::slug_for("con"), "monde-con");
+        assert_eq!(SaveManager::slug_for("CON"), "monde-con");
+        assert_eq!(SaveManager::slug_for("Aux"), "monde-aux");
+        assert_eq!(SaveManager::slug_for("nul"), "monde-nul");
+        assert_eq!(SaveManager::slug_for("prn"), "monde-prn");
+        for digit in 1..=9 {
+            assert_eq!(
+                SaveManager::slug_for(&format!("com{digit}")),
+                format!("monde-com{digit}")
+            );
+            assert_eq!(
+                SaveManager::slug_for(&format!("LPT{digit}")),
+                format!("monde-lpt{digit}")
+            );
+        }
+        // Noms proches mais autorisés : inchangés.
+        assert_eq!(SaveManager::slug_for("console"), "console");
+        assert_eq!(SaveManager::slug_for("com10"), "com10");
+        assert_eq!(SaveManager::slug_for("com0"), "com0");
+        assert_eq!(SaveManager::slug_for("Mon con"), "mon-con");
+    }
+
+    #[test]
+    fn reserved_world_name_is_saved_in_a_safe_folder() {
+        let temp = TempDir::new("reserved");
+        let saves = SaveManager::new(&temp.0);
+        let dir = saves.save_world("con", 7, &[], b"{}", None).unwrap();
+        assert_eq!(dir, "monde-con");
+        let (header, _, _) = saves.load_world(&dir).unwrap();
+        assert_eq!(header.name, "con", "le nom affiché du monde ne change pas");
     }
 
     #[test]

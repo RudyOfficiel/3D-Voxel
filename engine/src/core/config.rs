@@ -74,12 +74,23 @@ pub struct GameConfig {
 }
 
 impl GameConfig {
-    /// Charge la configuration ; si le fichier est absent, renvoie les valeurs par défaut.
-    pub fn load_or_default(path: &Path) -> Self {
+    /// Charge la configuration. Si le fichier est absent, écrit les valeurs par défaut dans
+    /// `path` (premier lancement) puis les renvoie. Un fichier présent mais invalide ou
+    /// illisible n'est jamais écrasé : les valeurs par défaut sont utilisées avec un avertissement.
+    pub fn load_or_create(path: &Path) -> Self {
         match Self::load(path) {
             Ok(config) => config,
             Err(EngineError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
-                Self::default()
+                let config = Self::default();
+                match config.save(path) {
+                    Ok(()) => {
+                        log::info!("configuration par défaut écrite dans {}", path.display())
+                    }
+                    Err(err) => log::warn!(
+                        "écriture de la configuration impossible ({err}) : valeurs par défaut utilisées"
+                    ),
+                }
+                config
             }
             Err(err) => {
                 log::warn!("configuration illisible ({err}) : valeurs par défaut utilisées");
@@ -157,5 +168,76 @@ mod tests {
         assert_eq!(parsed.graphics.render_distance, 8);
         assert_eq!(parsed.window.width, 1280);
         assert!(parsed.graphics.vsync);
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let unique = format!(
+                "aube-config-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            );
+            let path = std::env::temp_dir().join(unique);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn load_or_create_writes_defaults_on_first_launch_and_reads_values_back() {
+        let temp = TempDir::new("first");
+        // Fichier dans un sous-dossier absent : le dossier est créé à l'écriture.
+        let path = temp.0.join("donnees").join(CONFIG_FILE_NAME);
+
+        // Premier lancement : le fichier est écrit avec les valeurs par défaut.
+        let first = GameConfig::load_or_create(&path);
+        assert_eq!(first, GameConfig::default());
+        assert!(path.exists(), "le fichier doit être créé au premier lancement");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("render_distance = 6"), "{text}");
+        assert!(text.contains("title = \"Astralith\""), "{text}");
+
+        // L'utilisateur modifie les valeurs dans le fichier.
+        let mut edited = GameConfig::default();
+        edited.window.title = "Mon titre".to_string();
+        edited.window.width = 1600;
+        edited.window.height = 900;
+        edited.graphics.vsync = false;
+        edited.graphics.render_distance = 9;
+        edited.graphics.fov_degrees = 85.0;
+        edited.controls.mouse_sensitivity = 0.004;
+        edited.save(&path).unwrap();
+        let saved_text = fs::read_to_string(&path).unwrap();
+
+        // Lancement suivant : les valeurs du fichier sont relues telles quelles.
+        let reloaded = GameConfig::load_or_create(&path);
+        assert_eq!(reloaded, edited);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            saved_text,
+            "un fichier existant ne doit pas être réécrit"
+        );
+    }
+
+    #[test]
+    fn load_or_create_does_not_overwrite_an_invalid_file() {
+        let temp = TempDir::new("invalid");
+        let path = temp.0.join(CONFIG_FILE_NAME);
+        let broken = "ceci n'est pas = [du toml";
+        fs::write(&path, broken).unwrap();
+        let config = GameConfig::load_or_create(&path);
+        assert_eq!(config, GameConfig::default());
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
     }
 }

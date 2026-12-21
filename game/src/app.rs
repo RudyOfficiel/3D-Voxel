@@ -160,7 +160,7 @@ pub struct GameApp {
 
 impl GameApp {
     pub fn new(options: StartupOptions) -> Self {
-        let config = GameConfig::load_or_default(&options.config_path);
+        let config = GameConfig::load_or_create(&options.config_path);
         let saves = SaveManager::new(&options.saves_dir);
         let worlds = saves.list_worlds();
         Self {
@@ -1243,6 +1243,47 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn first_launch_writes_config_and_next_launch_reads_its_values() {
+        let temp = TempDir::new("config");
+        let config_path = temp.0.join("aube_config.toml");
+        let saves_dir = temp.0.join("saves");
+
+        // Premier lancement : le fichier absent est créé avec les valeurs par défaut.
+        let first = GameApp::new(StartupOptions {
+            config_path: config_path.clone(),
+            saves_dir: saves_dir.clone(),
+            auto_world: None,
+            auto_seed: None,
+        });
+        assert!(config_path.exists(), "aube_config.toml doit être écrit au premier lancement");
+        assert_eq!(first.config, GameConfig::default());
+
+        // L'utilisateur modifie son fichier de configuration.
+        let mut edited = GameConfig::default();
+        edited.window.width = 1600;
+        edited.window.height = 900;
+        edited.graphics.vsync = false;
+        edited.graphics.render_distance = 9;
+        edited.graphics.fov_degrees = 85.0;
+        edited.controls.mouse_sensitivity = 0.004;
+        edited.save(&config_path).unwrap();
+
+        // Lancement suivant : le jeu relit ces valeurs pour sa fenêtre et ses graphismes.
+        let second = GameApp::new(StartupOptions {
+            config_path,
+            saves_dir,
+            auto_world: None,
+            auto_seed: None,
+        });
+        assert_eq!(second.config, edited);
+        assert_eq!(second.config.window.width, 1600);
+        assert_eq!(second.config.graphics.render_distance, 9);
+        assert!(!second.config.graphics.vsync);
+        assert_eq!(second.config.graphics.fov_degrees, 85.0);
+        assert_eq!(second.config.controls.mouse_sensitivity, 0.004);
     }
 
     #[test]
