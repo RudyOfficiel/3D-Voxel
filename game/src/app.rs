@@ -28,6 +28,7 @@ use aube_engine::voxel::mesher::mesh_chunk;
 use aube_engine::world::World;
 
 use crate::crafting::RECIPES;
+use crate::gameplay::creature::AttackEvent;
 use crate::gameplay::{build_creature_mesh, load_game, save_game, Creatures};
 use crate::inventory::{HOTBAR_SIZE, ItemId};
 use crate::player::model::build_player_mesh;
@@ -220,7 +221,7 @@ impl GameApp {
             }
             upload_dirty_meshes(renderer, &mut session.world);
         }
-        session.near_workbench = workbench_near(&session.world, session.player.position);
+        refresh_workbench(&mut session);
         let name = session.world.name().to_string();
         self.session = Some(session);
         self.screen = Screen::Playing;
@@ -382,18 +383,7 @@ impl GameApp {
                     session.player.move_amount,
                     !session.player.is_dead(),
                 );
-                let mut died = false;
-                for attack in attacks {
-                    if session.player.take_damage(attack.damage, attack.from) {
-                        died = true;
-                    }
-                }
-                if died {
-                    let spawn = session.world.spawn_point();
-                    session.player.respawn(spawn);
-                    session.camera.yaw = 0.0;
-                    session.set_toast("Vous vous réveillez à l'orée de la forêt…");
-                }
+                apply_attacks(session, &attacks);
 
                 let anchor = session.player.eye_anchor();
                 let pose = session.camera.update(dt, anchor, &session.world);
@@ -413,6 +403,8 @@ impl GameApp {
                     renderer.remove_chunk(pos);
                 }
                 upload_dirty_meshes(renderer, &mut session.world);
+                // Déplacement, pose, casse, streaming et réapparition : on recalcule la proximité.
+                refresh_workbench(session);
                 session.last_pose = Some(pose);
             } else {
                 let anchor = session.player.eye_anchor();
@@ -654,7 +646,7 @@ impl ApplicationHandler for GameApp {
                 return;
             }
         };
-        let renderer = match Renderer::new(window.clone(), self.config.graphics.vsync) {
+        let mut renderer = match Renderer::new(window.clone(), self.config.graphics.vsync) {
             Ok(renderer) => renderer,
             Err(err) => {
                 log::error!("initialisation graphique impossible : {err}");
@@ -662,13 +654,9 @@ impl ApplicationHandler for GameApp {
                 return;
             }
         };
-        let mut egui_host =
+        let egui_host =
             EguiHost::new(window.as_ref(), renderer.device(), renderer.surface_format());
-        let atlas_ui = egui_host.register_texture(
-            renderer.device(),
-            renderer.atlas_view(),
-            wgpu::FilterMode::Nearest,
-        );
+        let atlas_ui = renderer.register_atlas_for_ui();
         log::info!("Aube Engine prêt : {}", renderer.adapter_label());
 
         self.window = Some(window);
@@ -844,6 +832,31 @@ fn save_session(session: &mut Session, saves: &SaveManager) {
     }
 }
 
+/// Applique les attaques reçues pendant la trame.
+///
+/// Un coup non létal ne fait que retirer des points de vie. Le joueur ne réapparaît
+/// au point de spawn que lorsque sa santé atteint zéro. Renvoie vrai dans ce cas.
+fn apply_attacks(session: &mut Session, attacks: &[AttackEvent]) -> bool {
+    for attack in attacks {
+        session.player.take_damage(attack.damage, attack.from);
+    }
+    if session.player.is_dead() {
+        let spawn = session.world.spawn_point();
+        session.player.respawn(spawn);
+        session.camera.yaw = 0.0;
+        session.set_toast("Vous vous réveillez à l'orée de la forêt…");
+        true
+    } else {
+        false
+    }
+}
+
+/// Recalcule la proximité d'un établi après un déplacement, une pose, une casse,
+/// un changement de chunks ou une réapparition.
+fn refresh_workbench(session: &mut Session) {
+    session.near_workbench = workbench_near(&session.world, session.player.position);
+}
+
 /// Vrai s'il y a un établi à portée du joueur (≤ 4 blocs).
 fn workbench_near(world: &World, feet: Vec3) -> bool {
     const RANGE: i32 = 4;
@@ -890,11 +903,14 @@ fn push_block_outline(mesh: &mut MeshData, block: IVec3) {
 
 /// Casse, pose et combat : applique les actions souris du joueur.
 fn handle_interactions(session: &mut Session, pose: CameraPose, input: &InputState, dt: f32) {
+    // Les rayons partent des yeux du joueur, avec la direction de la caméra :
+    // la portée ne dépend ainsi ni du zoom ni du recul de la caméra.
+    let origin = session.player.eye_anchor();
     // Blocs visés.
-    let block_hit = physics::raycast(pose.eye, pose.forward, REACH_BLOCKS, |x, y, z| {
+    let block_hit = physics::raycast(origin, pose.forward, REACH_BLOCKS, |x, y, z| {
         session.world.is_solid(x, y, z)
     });
-    let creature_hit = session.creatures.raycast(pose.eye, pose.forward, REACH_CREATURES);
+    let creature_hit = session.creatures.raycast(origin, pose.forward, REACH_CREATURES);
     let creature_first = match (&block_hit, creature_hit) {
         (Some(hit), Some((_, creature_distance))) => creature_distance <= hit.distance,
         (None, Some(_)) => true,
@@ -919,7 +935,7 @@ fn handle_interactions(session: &mut Session, pose: CameraPose, input: &InputSta
                 .get(index)
                 .map(|creature| creature.kind.display_name())
                 .unwrap_or("Créature");
-            if let Some(drops) = session.creatures.hit(index, damage, pose.eye) {
+            if let Some(drops) = session.creatures.hit(index, damage, origin) {
                 let mut gains = Vec::new();
                 for (item, count) in drops {
                     let leftover = session.player.inventory.add_item(item, count);
@@ -1017,7 +1033,7 @@ fn handle_interactions(session: &mut Session, pose: CameraPose, input: &InputSta
                         session.player.inventory.consume_selected(selected_index);
                         session.player.attack_anim = 0.6;
                         let was_near = session.near_workbench;
-                        session.near_workbench = workbench_near(&session.world, session.player.position);
+                        refresh_workbench(session);
                         if block == Block::CraftingTable && session.near_workbench && !was_near {
                             session.set_toast("Établi à proximité : recettes avancées disponibles (E)");
                         }
@@ -1025,5 +1041,184 @@ fn handle_interactions(session: &mut Session, pose: CameraPose, input: &InputSta
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gameplay::creature::CreatureKind;
+    use crate::player::MAX_HEALTH;
+    use winit::event::MouseButton;
+
+    fn test_session() -> Session {
+        let mut world = World::new("test", 2026, 2);
+        let center = feet_center(world.spawn_point());
+        world.update_streaming(center, usize::MAX);
+        let player = Player::new(world.spawn_point());
+        let mut session = Session::new(None, world, player);
+        refresh_workbench(&mut session);
+        session
+    }
+
+    #[test]
+    fn non_lethal_hit_keeps_the_player_in_place_and_only_death_respawns() {
+        let mut session = test_session();
+        let spawn = session.world.spawn_point();
+        let spot = spawn + Vec3::new(1.5, 0.0, 0.0);
+        session.player.position = spot;
+        session.camera.yaw = 0.9;
+        let attack = AttackEvent {
+            damage: 2.0,
+            from: spot + Vec3::new(1.0, 0.0, 0.0),
+        };
+
+        // Un coup non létal (2 dégâts sur 10) ne téléporte pas le joueur au spawn.
+        assert!(!apply_attacks(&mut session, &[attack]));
+        assert_eq!(session.player.health, MAX_HEALTH - 2.0);
+        assert_eq!(session.player.position, spot);
+        assert_eq!(session.camera.yaw, 0.9);
+        assert!(session.toast.is_none());
+
+        // Pendant l'invulnérabilité, le coup suivant est ignoré.
+        assert!(!apply_attacks(&mut session, &[attack]));
+        assert_eq!(session.player.health, MAX_HEALTH - 2.0);
+        assert_eq!(session.player.position, spot);
+
+        // Après l'invulnérabilité, le coup suivant retire bien des points de vie.
+        session.player.invulnerable = 0.0;
+        assert!(!apply_attacks(&mut session, &[attack]));
+        assert_eq!(session.player.health, MAX_HEALTH - 4.0);
+        assert_eq!(session.player.position, spot);
+
+        // Seul un coup qui amène la santé à zéro déclenche la réapparition.
+        session.player.invulnerable = 0.0;
+        session.player.health = 1.0;
+        assert!(apply_attacks(&mut session, &[attack]));
+        assert_eq!(session.player.position, spawn);
+        assert_eq!(session.player.health, MAX_HEALTH);
+        assert!(!session.player.is_dead());
+        assert_eq!(session.camera.yaw, 0.0);
+        let (toast, _) = session.toast.as_ref().expect("message de réveil");
+        assert!(toast.contains("réveillez"), "message : {toast}");
+    }
+
+    /// Joueur en l'air, regardant vers -Z, avec un couloir dégagé devant et derrière la caméra.
+    fn sky_session() -> (Session, CameraPose) {
+        let mut session = test_session();
+        session.player.position = Vec3::new(8.5, 60.0, 8.5);
+        let eye = session.player.eye_anchor();
+        assert!((eye.y - 61.55).abs() < 1e-3, "yeux à y = {}", eye.y);
+        for z in 1..=14 {
+            let _ = session.world.set_block(8, 61, z, Block::Air.id());
+        }
+        // Caméra par défaut (5,2 blocs derrière), alignée sur -Z et à l'horizontale.
+        session.camera.yaw = 0.0;
+        session.camera.pitch = 0.0;
+        let pose = session.camera.update(0.0, eye, &session.world);
+        assert!(
+            (pose.eye.z - (eye.z + 5.2)).abs() < 1e-3,
+            "caméra reculée de 5,2 blocs, eye = {:?}",
+            pose.eye
+        );
+        assert!((pose.forward - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
+        (session, pose)
+    }
+
+    #[test]
+    fn block_targeting_starts_from_player_eyes_not_from_camera() {
+        let (mut session, pose) = sky_session();
+        let eye = session.player.eye_anchor();
+        let target = IVec3::new(8, 61, 4);
+        assert!(session
+            .world
+            .set_block(target.x, target.y, target.z, Block::Stone.id()));
+
+        // Le bloc est à 3,5 blocs des yeux du joueur, mais à 8,7 blocs de la caméra.
+        let face = Vec3::new(8.5, eye.y, 5.0);
+        let from_player = (face - eye).length();
+        let from_camera = (face - pose.eye).length();
+        assert!((from_player - 3.5).abs() < 1e-3, "distance joueur = {from_player}");
+        assert!(from_player <= REACH_BLOCKS);
+        assert!(from_camera > REACH_BLOCKS, "distance caméra = {from_camera}");
+
+        let input = InputState::new();
+        handle_interactions(&mut session, pose, &input, 1.0 / 60.0);
+        assert_eq!(session.target_outline, Some(target));
+    }
+
+    #[test]
+    fn creatures_in_front_of_the_player_are_reachable_at_default_camera_distance() {
+        let (mut session, pose) = sky_session();
+        let eye = session.player.eye_anchor();
+        session
+            .creatures
+            .spawn_at(CreatureKind::Sylvain, Vec3::new(8.5, 60.4, 5.5));
+
+        // La créature est à environ 2,6 blocs des yeux du joueur, mais hors de portée de la caméra.
+        let (index, distance) = session
+            .creatures
+            .raycast(eye, pose.forward, REACH_CREATURES)
+            .expect("créature à portée du joueur");
+        assert_eq!(index, 0);
+        assert!(distance < REACH_CREATURES, "distance = {distance}");
+        assert!(session
+            .creatures
+            .raycast(pose.eye, pose.forward, REACH_CREATURES)
+            .is_none());
+
+        let mut input = InputState::new();
+        input.set_mouse_button(MouseButton::Left, true);
+        let health_before = session.creatures.list()[0].health;
+        handle_interactions(&mut session, pose, &input, 1.0 / 60.0);
+        assert!(session.target_outline.is_none(), "la créature masque le bloc");
+        assert!(
+            session.creatures.list()[0].health < health_before,
+            "la créature doit être touchée"
+        );
+        assert!(session.player.attack_cooldown > 0.0);
+    }
+
+    #[test]
+    fn workbench_proximity_follows_place_break_move_and_respawn() {
+        let mut session = test_session();
+        let spawn = session.world.spawn_point();
+        let feet = feet_center(session.player.position);
+        let table = IVec3::new(feet.x + 2, feet.y, feet.z);
+        assert!(!session.near_workbench);
+
+        // Pose de l'établi à portée : les recettes avancées se débloquent.
+        let _ = session.world.set_block(table.x, table.y, table.z, Block::Air.id());
+        assert!(session
+            .world
+            .set_block(table.x, table.y, table.z, Block::CraftingTable.id()));
+        refresh_workbench(&mut session);
+        assert!(session.near_workbench, "établi à 2 blocs : recettes débloquées");
+
+        // Casse de l'établi : les recettes avancées se re-verrouillent.
+        assert!(session
+            .world
+            .set_block(table.x, table.y, table.z, Block::Air.id()));
+        refresh_workbench(&mut session);
+        assert!(!session.near_workbench, "établi cassé : recettes verrouillées");
+
+        // Éloignement du joueur.
+        assert!(session
+            .world
+            .set_block(table.x, table.y, table.z, Block::CraftingTable.id()));
+        refresh_workbench(&mut session);
+        assert!(session.near_workbench);
+        session.player.position = spawn + Vec3::new(12.0, 0.0, 0.0);
+        refresh_workbench(&mut session);
+        assert!(!session.near_workbench, "joueur éloigné : recettes verrouillées");
+
+        // Retour près de l'établi, puis réapparition ailleurs.
+        session.player.position = spawn;
+        refresh_workbench(&mut session);
+        assert!(session.near_workbench);
+        let far_spawn = spawn + Vec3::new(24.0, 0.0, 0.0);
+        session.player.respawn(far_spawn);
+        refresh_workbench(&mut session);
+        assert!(!session.near_workbench, "réapparu loin : recettes verrouillées");
     }
 }

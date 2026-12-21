@@ -154,7 +154,8 @@ impl Renderer {
             color_format,
             egui_wgpu::RendererOptions {
                 msaa_samples: 1,
-                depth_stencil_format: None,
+                // L'interface est dessinée dans la passe de scène, qui possède un tampon de profondeur.
+                depth_stencil_format: Some(DEPTH_FORMAT),
                 ..Default::default()
             },
         );
@@ -201,6 +202,17 @@ impl Renderer {
     /// Vue de l'atlas de textures (pour l'afficher dans l'interface).
     pub fn atlas_view(&self) -> &wgpu::TextureView {
         &self.atlas.view
+    }
+
+    /// Enregistre l'atlas pour l'interface (vue non sRGB, format attendu par egui-wgpu).
+    pub fn register_atlas_for_ui(&mut self) -> egui::TextureId {
+        let view = self.atlas.texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("atlas_ui"),
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            ..Default::default()
+        });
+        self.ui_renderer
+            .register_native_texture(&self.gpu.device, &view, wgpu::FilterMode::Nearest)
     }
 
     pub fn set_vsync(&mut self, vsync: bool) {

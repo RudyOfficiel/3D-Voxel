@@ -32,7 +32,8 @@ impl GpuTexture {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+            // Permet une vue non sRGB pour l'interface egui (qui exige Rgba8Unorm).
+            view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
         });
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {

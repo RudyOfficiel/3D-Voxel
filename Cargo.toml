@@ -17,7 +17,7 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 pollster = "1.0.3"
 
 # Interface utilisateur (HUD, menus, inventaire).
-egui = "0.38.1"
+egui = { version = "0.38.1", features = ["default_fonts"] }
 egui-wgpu = "0.38.1"
 egui-winit = { version = "0.38.1", default-features = false }
 

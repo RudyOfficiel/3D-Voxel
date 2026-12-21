@@ -103,7 +103,7 @@ Dernière exécution dans l'environnement de développement (conteneur Linux, sa
 
 | Commande | Résultat |
 | --- | --- |
-| `cargo test --workspace --features aube-engine/noop` | 66 tests moteur + 1 test noop + 30 tests jeu : **97 réussis, 0 échec** |
+| `cargo test --workspace --features aube-engine/noop` | 66 tests moteur + 1 test noop + 34 tests jeu : **101 réussis, 0 échec** |
 | `cargo build --release -p aube-game` | binaire `target/release/aubelande` produit (Linux) |
 
 **Non vérifié à l'exécution** : l'ouverture réelle de la fenêtre, le rendu GPU, les ombres, la fluidité et
