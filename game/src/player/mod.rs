@@ -1,0 +1,418 @@
+//! Joueur : déplacements, course, saut, santé, inventaire et état sauvegardable.
+
+pub mod model;
+
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use winit::keyboard::KeyCode;
+
+use aube_engine::camera::{flat_forward, flat_right};
+use aube_engine::core::InputState;
+use aube_engine::physics::{self, Aabb};
+use aube_engine::voxel::block::Block;
+use aube_engine::world::World;
+
+use crate::inventory::{Inventory, ItemId};
+
+/// Demi-largeur de la boîte de collision du joueur (blocs).
+pub const PLAYER_HALF_WIDTH: f32 = 0.3;
+/// Hauteur de la boîte de collision du joueur (blocs).
+pub const PLAYER_HEIGHT: f32 = 1.8;
+/// Hauteur de l'ancre de caméra (au niveau des yeux).
+pub const EYE_HEIGHT: f32 = 1.55;
+/// Vitesse de marche (blocs/s).
+pub const WALK_SPEED: f32 = 4.6;
+/// Vitesse de course (blocs/s).
+pub const SPRINT_SPEED: f32 = 6.9;
+/// Vitesse initiale d'un saut (blocs/s).
+pub const JUMP_SPEED: f32 = 8.6;
+/// Gravité (blocs/s²).
+pub const GRAVITY: f32 = 24.0;
+/// Vitesse de chute maximale (blocs/s).
+pub const TERMINAL_SPEED: f32 = 48.0;
+/// Santé maximale.
+pub const MAX_HEALTH: f32 = 10.0;
+
+/// État du joueur tel qu'enregistré dans `player.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerSave {
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub health: f32,
+    pub selected: usize,
+    pub spawn: [f32; 3],
+    pub inventory: Inventory,
+}
+
+/// Joueur contrôlé par le clavier et la souris.
+#[derive(Debug, Clone)]
+pub struct Player {
+    /// Position des pieds (centre de la base).
+    pub position: Vec3,
+    pub velocity: Vec3,
+    /// Orientation du corps (radians) : 0 regarde vers -Z.
+    pub yaw: f32,
+    pub on_ground: bool,
+    pub health: f32,
+    pub inventory: Inventory,
+    /// Case sélectionnée sur la barre rapide (0..9).
+    pub selected: usize,
+    /// Point de réapparition.
+    pub spawn: Vec3,
+    /// Phase du cycle de marche (animation).
+    pub walk_phase: f32,
+    /// Intensité du mouvement lissée (0 = immobile, 1 = marche, >1 = course).
+    pub move_amount: f32,
+    /// Animation d'attaque (1 = bras levé, décroît vers 0).
+    pub attack_anim: f32,
+    /// Délai restant avant la prochaine attaque au corps à corps.
+    pub attack_cooldown: f32,
+    /// Invulnérabilité temporaire après un coup reçu.
+    pub invulnerable: f32,
+    /// Intensité du flash de dégâts (pour l'interface).
+    pub hurt_flash: f32,
+}
+
+impl Player {
+    pub fn new(spawn: Vec3) -> Self {
+        Self {
+            position: spawn,
+            spawn,
+            velocity: Vec3::ZERO,
+            yaw: 0.0,
+            on_ground: false,
+            health: MAX_HEALTH,
+            inventory: Inventory::new(),
+            selected: 0,
+            walk_phase: 0.0,
+            move_amount: 0.0,
+            attack_anim: 0.0,
+            attack_cooldown: 0.0,
+            invulnerable: 0.0,
+            hurt_flash: 0.0,
+        }
+    }
+
+    /// Reconstitue un joueur depuis une sauvegarde (joueur existant ou nouveau).
+    pub fn from_save(save: PlayerSave) -> Self {
+        let mut player = Self::new(Vec3::from_array(save.spawn));
+        player.position = Vec3::from_array(save.position);
+        player.yaw = save.yaw;
+        player.health = save.health.clamp(0.0, MAX_HEALTH);
+        player.selected = save.selected.min(crate::inventory::HOTBAR_SIZE - 1);
+        player.inventory = save.inventory;
+        player
+    }
+
+    pub fn to_save(&self) -> PlayerSave {
+        PlayerSave {
+            position: self.position.to_array(),
+            yaw: self.yaw,
+            health: self.health,
+            selected: self.selected,
+            spawn: self.spawn.to_array(),
+            inventory: self.inventory.clone(),
+        }
+    }
+
+    /// Ancre de la caméra troisième personne (hauteur des yeux).
+    pub fn eye_anchor(&self) -> Vec3 {
+        self.position + Vec3::new(0.0, EYE_HEIGHT, 0.0)
+    }
+
+    pub fn aabb(&self) -> Aabb {
+        Aabb::from_feet(self.position, PLAYER_HALF_WIDTH, PLAYER_HEIGHT)
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.health <= 0.0
+    }
+
+    /// Objet actuellement tenu en main.
+    pub fn held_item(&self) -> Option<ItemId> {
+        self.inventory.selected(self.selected).map(|stack| stack.item)
+    }
+
+    /// Durée nécessaire pour casser un bloc avec l'objet tenu (secondes).
+    pub fn mining_time_for(&self, block: Block) -> f32 {
+        let base = match block {
+            Block::Leaves => 0.25,
+            Block::Grass | Block::Dirt | Block::Sand => 0.40,
+            Block::Planks | Block::CraftingTable => 0.60,
+            Block::Log => 0.90,
+            Block::Stone => 1.25,
+            Block::Air | Block::Bedrock => return f32::INFINITY,
+        };
+        match (self.held_item(), block) {
+            (Some(ItemId::StonePickaxe), Block::Stone) => base * 0.45,
+            (Some(ItemId::StoneAxe), Block::Log | Block::Planks | Block::CraftingTable) => {
+                base * 0.5
+            }
+            _ => base,
+        }
+    }
+
+    /// Dégâts d'une attaque au corps à corps.
+    pub fn attack_damage(&self) -> f32 {
+        match self.held_item() {
+            Some(ItemId::StoneSword) => 5.0,
+            _ => 2.5,
+        }
+    }
+
+    /// Met à jour le joueur : entrées, gravité, saut, collisions et animation.
+    ///
+    /// `lock` vaut faux quand un menu est ouvert : le joueur ralentit alors sans recevoir d'ordres.
+    pub fn update(
+        &mut self,
+        dt: f32,
+        input: &InputState,
+        lock: bool,
+        camera_yaw: f32,
+        world: &World,
+    ) {
+        self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
+        self.invulnerable = (self.invulnerable - dt).max(0.0);
+        self.hurt_flash = (self.hurt_flash - dt).max(0.0);
+        self.attack_anim = (self.attack_anim - dt * 5.0).max(0.0);
+
+        // Direction souhaitée, relative à la caméra.
+        let axes = if lock { input.movement_axes() } else { Vec2::ZERO };
+        let mut wish = flat_forward(camera_yaw) * axes.y + flat_right(camera_yaw) * axes.x;
+        if wish.length_squared() > 1.0 {
+            wish = wish.normalize();
+        }
+        let sprinting = lock
+            && axes.y > 0.0
+            && (input.is_key_down(KeyCode::ShiftLeft) || input.is_key_down(KeyCode::ShiftRight));
+        let target_speed = if sprinting { SPRINT_SPEED } else { WALK_SPEED };
+        let target = wish * target_speed;
+
+        // Accélération horizontale : réactive au sol, réduite en l'air.
+        let accel = if self.on_ground { 14.0 } else { 4.0 };
+        let blend = 1.0 - (-accel * dt).exp();
+        self.velocity.x += (target.x - self.velocity.x) * blend;
+        self.velocity.z += (target.z - self.velocity.z) * blend;
+
+        // Saut et gravité.
+        if lock && self.on_ground && input.was_key_pressed(KeyCode::Space) {
+            self.velocity.y = JUMP_SPEED;
+            self.on_ground = false;
+        }
+        self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-TERMINAL_SPEED);
+
+        // Déplacement avec collisions voxel.
+        let solid = |x: i32, y: i32, z: i32| world.is_solid(x, y, z);
+        let result = physics::move_body(
+            self.position,
+            self.velocity,
+            dt,
+            PLAYER_HALF_WIDTH,
+            PLAYER_HEIGHT,
+            &solid,
+        );
+        self.position = result.feet;
+        self.velocity = result.velocity;
+        self.on_ground = result.on_ground;
+
+        // Orientation du corps vers la direction de déplacement.
+        if wish.length_squared() > 0.01 {
+            let target_yaw = wish.x.atan2(-wish.z);
+            let mut diff = (target_yaw - self.yaw + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            if diff < -std::f32::consts::PI {
+                diff += std::f32::consts::TAU;
+            }
+            self.yaw += diff * (1.0 - (-12.0 * dt).exp());
+        }
+
+        // Animation de marche.
+        let horizontal_speed = Vec2::new(self.velocity.x, self.velocity.z).length();
+        let target_amount = (horizontal_speed / WALK_SPEED).clamp(0.0, 1.4);
+        self.move_amount += (target_amount - self.move_amount) * (1.0 - (-10.0 * dt).exp());
+        if self.on_ground && horizontal_speed > 0.3 {
+            self.walk_phase += horizontal_speed * dt * 2.1;
+        }
+
+        // Sécurité : chute hors du monde.
+        if self.position.y < -24.0 {
+            self.respawn(self.spawn);
+        }
+    }
+
+    /// Applique des dégâts avec recul. Renvoie faux si le coup est ignoré (invulnérabilité).
+    pub fn take_damage(&mut self, amount: f32, from: Vec3) -> bool {
+        if self.invulnerable > 0.0 || self.is_dead() {
+            return false;
+        }
+        self.health = (self.health - amount).max(0.0);
+        self.invulnerable = 0.9;
+        self.hurt_flash = 0.4;
+        let away = Vec3::new(self.position.x - from.x, 0.0, self.position.z - from.z);
+        let away = away.normalize_or_zero();
+        self.velocity.x = away.x * 5.0;
+        self.velocity.z = away.z * 5.0;
+        if self.on_ground {
+            self.velocity.y = 4.2;
+            self.on_ground = false;
+        }
+        true
+    }
+
+    /// Ramène le joueur au point de réapparition, en pleine santé.
+    pub fn respawn(&mut self, spawn: Vec3) {
+        self.position = spawn;
+        self.spawn = spawn;
+        self.velocity = Vec3::ZERO;
+        self.health = MAX_HEALTH;
+        self.invulnerable = 1.5;
+        self.hurt_flash = 0.0;
+        self.attack_anim = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aube_engine::core::InputState;
+    use glam::IVec3;
+    use winit::keyboard::KeyCode;
+
+    fn test_world() -> World {
+        let mut world = World::new("test", 2026, 2);
+        let spawn = world.spawn_point();
+        world.update_streaming(IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32), usize::MAX);
+        world
+    }
+
+    #[test]
+    fn player_lands_on_spawn_ground_and_can_walk() {
+        let world = test_world();
+        let spawn = world.spawn_point();
+        let mut player = Player::new(spawn + Vec3::new(0.0, 2.0, 0.0));
+        let mut input = InputState::new();
+
+        // Chute initiale.
+        for _ in 0..120 {
+            player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        assert!(player.on_ground, "le joueur doit atterrir");
+        let ground_y = world.generator().height_at(8, 8) as f32 + 1.0;
+        assert!((player.position.y - ground_y).abs() < 0.05, "y = {}", player.position.y);
+
+        // Avance vers -Z (lacet caméra = 0).
+        let start_z = player.position.z;
+        input.set_key(KeyCode::KeyW, true);
+        for _ in 0..60 {
+            player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        assert!(player.position.z < start_z - 2.0, "z = {}", player.position.z);
+        assert!(player.move_amount > 0.5);
+        assert!(player.attack_damage() > 0.0);
+    }
+
+    #[test]
+    fn player_sprints_faster_than_walking() {
+        let world = test_world();
+        let spawn = world.spawn_point();
+
+        let mut walker = Player::new(spawn);
+        let mut sprinter = Player::new(spawn);
+        let mut input = InputState::new();
+        input.set_key(KeyCode::KeyW, true);
+        for _ in 0..90 {
+            walker.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        input.set_key(KeyCode::ShiftLeft, true);
+        for _ in 0..90 {
+            sprinter.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        let walk_speed = Vec2::new(walker.velocity.x, walker.velocity.z).length();
+        let sprint_speed = Vec2::new(sprinter.velocity.x, sprinter.velocity.z).length();
+        assert!(sprint_speed > walk_speed + 0.5, "{sprint_speed} vs {walk_speed}");
+    }
+
+    #[test]
+    fn jump_leaves_the_ground_and_input_lock_blocks_orders() {
+        let world = test_world();
+        let spawn = world.spawn_point();
+        let mut player = Player::new(spawn);
+        let mut input = InputState::new();
+        for _ in 0..60 {
+            player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        assert!(player.on_ground);
+        input.set_key(KeyCode::Space, true);
+        player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        assert!(player.velocity.y > 5.0, "saut immédiat");
+        input.end_frame();
+        for _ in 0..120 {
+            player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        assert!(player.on_ground, "le joueur doit retomber");
+
+        // Verrouillé : aucune impulsion.
+        input.set_key(KeyCode::KeyW, true);
+        let position = player.position;
+        for _ in 0..30 {
+            player.update(1.0 / 60.0, &input, false, 0.0, &world);
+        }
+        assert!((player.position.x - position.x).abs() < 1e-4);
+        assert!((player.position.z - position.z).abs() < 1e-4);
+    }
+
+    #[test]
+    fn damage_respects_invulnerability_and_respawn_restores_health() {
+        let spawn = Vec3::new(8.5, 40.0, 8.5);
+        let mut player = Player::new(spawn);
+        assert!(player.take_damage(4.0, spawn + Vec3::new(1.0, 0.0, 0.0)));
+        assert!(!player.take_damage(4.0, spawn), "invulnérable juste après un coup");
+        assert_eq!(player.health, 6.0);
+        assert!(player.take_damage(100.0, spawn + Vec3::new(0.0, 0.0, 1.0)) == false);
+        player.invulnerable = 0.0;
+        assert!(player.take_damage(100.0, spawn + Vec3::new(0.0, 0.0, 1.0)));
+        assert!(player.is_dead());
+        player.respawn(spawn);
+        assert_eq!(player.health, MAX_HEALTH);
+        assert!(!player.is_dead());
+    }
+
+    #[test]
+    fn save_round_trip_preserves_position_and_inventory() {
+        let mut player = Player::new(Vec3::new(1.0, 2.0, 3.0));
+        player.position = Vec3::new(4.5, 30.0, -2.5);
+        player.selected = 3;
+        player.health = 7.5;
+        player.inventory.add_item(ItemId::Planks, 10);
+        player.inventory.add_item(ItemId::StoneAxe, 1);
+        let save = player.to_save();
+        let json = serde_json::to_vec(&save).unwrap();
+        let parsed: PlayerSave = serde_json::from_slice(&json).unwrap();
+        let restored = Player::from_save(parsed);
+        assert_eq!(restored.position, player.position);
+        assert_eq!(restored.selected, 3);
+        assert_eq!(restored.health, 7.5);
+        assert_eq!(restored.inventory.count_item(ItemId::Planks), 10);
+        assert_eq!(restored.inventory.count_item(ItemId::StoneAxe), 1);
+    }
+
+    #[test]
+    fn tools_speed_up_mining_and_sword_adds_damage() {
+        let mut player = Player::new(Vec3::ZERO);
+        let bare_stone = player.mining_time_for(Block::Stone);
+        let bare_log = player.mining_time_for(Block::Log);
+        let sword_damage = player.attack_damage();
+        player.inventory.set_slot(0, Some(crate::inventory::ItemStack::new(ItemId::StonePickaxe, 1)));
+        player.inventory.set_slot(1, Some(crate::inventory::ItemStack::new(ItemId::StoneAxe, 1)));
+        player.inventory.set_slot(2, Some(crate::inventory::ItemStack::new(ItemId::StoneSword, 1)));
+        player.selected = 0;
+        assert!(player.mining_time_for(Block::Stone) < bare_stone);
+        assert!(player.mining_time_for(Block::Stone) <= player.mining_time_for(Block::Dirt) * 1.5);
+        player.selected = 1;
+        assert!(player.mining_time_for(Block::Log) < bare_log);
+        player.selected = 2;
+        assert!(player.attack_damage() > sword_damage);
+        assert!(player.mining_time_for(Block::Bedrock).is_infinite());
+    }
+}

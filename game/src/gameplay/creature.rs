@@ -1,0 +1,643 @@
+//! Créatures originales : le Sylvain (paisible, fuit) et le Roncier (hostile, poursuit et attaque).
+
+use glam::{Vec2, Vec3};
+
+use aube_engine::core::rng::Rng;
+use aube_engine::physics::{self, Aabb};
+use aube_engine::voxel::block::Block;
+use aube_engine::world::{WORLD_HEIGHT, World};
+
+use crate::inventory::ItemId;
+
+const GRAVITY: f32 = 24.0;
+const TERMINAL_SPEED: f32 = 48.0;
+
+/// Espèces de créatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreatureKind {
+    /// Herbivore craintif des clairières : s'éloigne des joueurs trop pressants.
+    Sylvain,
+    /// Rôdeur épineux qui chasse les joueurs à portée de vue.
+    Roncier,
+}
+
+impl CreatureKind {
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            CreatureKind::Sylvain => "Sylvain",
+            CreatureKind::Roncier => "Roncier",
+        }
+    }
+
+    pub const fn max_health(self) -> f32 {
+        match self {
+            CreatureKind::Sylvain => 8.0,
+            CreatureKind::Roncier => 12.0,
+        }
+    }
+
+    pub const fn walk_speed(self) -> f32 {
+        match self {
+            CreatureKind::Sylvain => 1.5,
+            CreatureKind::Roncier => 2.0,
+        }
+    }
+
+    /// Vitesse de fuite (Sylvain) ou de poursuite (Roncier).
+    pub const fn run_speed(self) -> f32 {
+        match self {
+            CreatureKind::Sylvain => 4.6,
+            CreatureKind::Roncier => 3.4,
+        }
+    }
+
+    pub const fn half_width(self) -> f32 {
+        match self {
+            CreatureKind::Sylvain => 0.38,
+            CreatureKind::Roncier => 0.42,
+        }
+    }
+
+    pub const fn height(self) -> f32 {
+        match self {
+            CreatureKind::Sylvain => 1.30,
+            CreatureKind::Roncier => 1.55,
+        }
+    }
+
+    pub const fn hostile(self) -> bool {
+        matches!(self, CreatureKind::Roncier)
+    }
+
+    pub const fn attack_damage(self) -> f32 {
+        match self {
+            CreatureKind::Sylvain => 0.0,
+            CreatureKind::Roncier => 2.0,
+        }
+    }
+
+    pub const fn attack_range(self) -> f32 {
+        match self {
+            CreatureKind::Sylvain => 0.0,
+            CreatureKind::Roncier => 1.7,
+        }
+    }
+
+    /// Distance à laquelle la créature hostile repère le joueur.
+    pub const fn sight_range(self) -> f32 {
+        match self {
+            CreatureKind::Sylvain => 0.0,
+            CreatureKind::Roncier => 15.0,
+        }
+    }
+
+    /// Objets lâchés à la mort.
+    pub const fn drops(self) -> &'static [(ItemId, u32)] {
+        match self {
+            CreatureKind::Sylvain => &[(ItemId::SylvainWool, 1)],
+            CreatureKind::Roncier => &[(ItemId::ThornShard, 1)],
+        }
+    }
+}
+
+/// Attaque portée par une créature à une trame donnée.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttackEvent {
+    pub damage: f32,
+    pub from: Vec3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AiState {
+    Wander,
+    Flee,
+    Chase,
+}
+
+/// Une créature vivante dans le monde.
+#[derive(Debug, Clone)]
+pub struct Creature {
+    pub id: u32,
+    pub kind: CreatureKind,
+    /// Position des pieds.
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub yaw: f32,
+    pub health: f32,
+    pub on_ground: bool,
+    pub walk_phase: f32,
+    pub move_amount: f32,
+    pub hurt_flash: f32,
+    state: AiState,
+    state_timer: f32,
+    wander_dir: Vec3,
+    attack_cooldown: f32,
+}
+
+impl Creature {
+    pub fn new(id: u32, kind: CreatureKind, position: Vec3, rng: &mut Rng) -> Self {
+        Self {
+            id,
+            kind,
+            position,
+            velocity: Vec3::ZERO,
+            yaw: rng.range(0.0, std::f32::consts::TAU),
+            health: kind.max_health(),
+            on_ground: false,
+            walk_phase: rng.range(0.0, std::f32::consts::TAU),
+            move_amount: 0.0,
+            hurt_flash: 0.0,
+            state: AiState::Wander,
+            state_timer: rng.range(0.3, 2.0),
+            wander_dir: Vec3::ZERO,
+            attack_cooldown: 0.0,
+        }
+    }
+
+    pub fn aabb(&self) -> Aabb {
+        Aabb::from_feet(self.position, self.kind.half_width(), self.kind.height())
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.health <= 0.0
+    }
+
+    /// Distance horizontale (plan XZ) à un point.
+    pub fn horizontal_distance_to(&self, point: Vec3) -> f32 {
+        Vec2::new(self.position.x - point.x, self.position.z - point.z).length()
+    }
+
+    /// Effraie un Sylvain : il fuit dans la direction opposée à `from`.
+    pub fn startle(&mut self, from: Vec3) {
+        if self.kind != CreatureKind::Sylvain || self.is_dead() {
+            return;
+        }
+        self.state = AiState::Flee;
+        self.state_timer = 3.6;
+        let away = Vec3::new(self.position.x - from.x, 0.0, self.position.z - from.z);
+        self.wander_dir = away.normalize_or_zero();
+    }
+
+    /// Inflige des dégâts avec recul. Renvoie vrai si la créature meurt.
+    pub fn take_damage(&mut self, amount: f32, from: Vec3) -> bool {
+        if self.is_dead() {
+            return true;
+        }
+        self.health -= amount;
+        self.hurt_flash = 0.35;
+        let away = Vec3::new(self.position.x - from.x, 0.0, self.position.z - from.z);
+        let away = away.normalize_or_zero();
+        self.velocity.x = away.x * 6.0;
+        self.velocity.z = away.z * 6.0;
+        self.velocity.y = 3.8;
+        self.on_ground = false;
+        if self.kind == CreatureKind::Sylvain {
+            self.startle(from);
+        }
+        self.is_dead()
+    }
+
+    /// Met à jour l'IA, la physique et l'animation. Renvoie une attaque éventuelle.
+    pub fn update(
+        &mut self,
+        dt: f32,
+        world: &World,
+        player_pos: Vec3,
+        player_move: f32,
+        player_alive: bool,
+        rng: &mut Rng,
+    ) -> Option<AttackEvent> {
+        self.hurt_flash = (self.hurt_flash - dt).max(0.0);
+        self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
+
+        let to_player = Vec3::new(player_pos.x - self.position.x, 0.0, player_pos.z - self.position.z);
+        let distance = to_player.length();
+        let dir_to_player = to_player.normalize_or_zero();
+
+        // Transitions d'état.
+        match self.kind {
+            CreatureKind::Roncier => {
+                if player_alive && distance <= self.kind.sight_range() {
+                    self.state = AiState::Chase;
+                } else if self.state == AiState::Chase {
+                    self.state = AiState::Wander;
+                    self.state_timer = 0.0;
+                }
+            }
+            CreatureKind::Sylvain => {
+                if self.state == AiState::Flee {
+                    self.state_timer -= dt;
+                    if self.state_timer <= 0.0 {
+                        self.state = AiState::Wander;
+                        self.state_timer = 0.0;
+                    }
+                } else if player_alive && distance < 3.6 && player_move > 0.85 {
+                    self.startle(player_pos);
+                }
+            }
+        }
+
+        // Direction et vitesse souhaitées.
+        let desired: Vec3;
+        let mut speed: f32;
+        let mut attack = None;
+        match self.state {
+            AiState::Wander => {
+                self.state_timer -= dt;
+                if self.state_timer <= 0.0 {
+                    if rng.chance(0.35) {
+                        self.wander_dir = Vec3::ZERO;
+                        self.state_timer = rng.range(1.2, 3.0);
+                    } else {
+                        let angle = rng.range(0.0, std::f32::consts::TAU);
+                        self.wander_dir = Vec3::new(angle.cos(), 0.0, angle.sin());
+                        self.state_timer = rng.range(2.0, 4.5);
+                    }
+                    // Ne s'éloigne pas trop du joueur (et reste dans les chunks chargés).
+                    if distance > 26.0 && self.wander_dir.dot(dir_to_player) < 0.0 {
+                        self.wander_dir = dir_to_player;
+                    }
+                }
+                desired = self.wander_dir;
+                speed = self.kind.walk_speed();
+            }
+            AiState::Flee => {
+                desired = -dir_to_player;
+                speed = self.kind.run_speed();
+            }
+            AiState::Chase => {
+                desired = dir_to_player;
+                speed = self.kind.run_speed();
+                if player_alive && distance <= self.kind.attack_range() {
+                    if self.attack_cooldown <= 0.0 {
+                        self.attack_cooldown = 1.25;
+                        attack = Some(AttackEvent {
+                            damage: self.kind.attack_damage(),
+                            from: self.position,
+                        });
+                    }
+                    speed *= 0.25;
+                }
+            }
+        }
+
+        // Accélération horizontale.
+        let target = desired * speed;
+        let blend = 1.0 - (-10.0 * dt).exp();
+        self.velocity.x += (target.x - self.velocity.x) * blend;
+        self.velocity.z += (target.z - self.velocity.z) * blend;
+        self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-TERMINAL_SPEED);
+
+        // Saut par-dessus un obstacle lorsqu'elle avance.
+        if self.on_ground && desired.length_squared() > 0.01 && speed > 0.0 {
+            let probe = Aabb::from_feet(
+                self.position + desired * 0.75,
+                self.kind.half_width(),
+                self.kind.height(),
+            );
+            if physics::collides(&probe, &|x, y, z| world.is_solid(x, y, z)) {
+                self.velocity.y = 7.6;
+                self.on_ground = false;
+            }
+        }
+
+        let solid = |x: i32, y: i32, z: i32| world.is_solid(x, y, z);
+        let result = physics::move_body(
+            self.position,
+            self.velocity,
+            dt,
+            self.kind.half_width(),
+            self.kind.height(),
+            &solid,
+        );
+        self.position = result.feet;
+        self.velocity = result.velocity;
+        self.on_ground = result.on_ground;
+
+        // Orientation et animation de marche.
+        let horizontal_speed = Vec2::new(self.velocity.x, self.velocity.z).length();
+        if horizontal_speed > 0.2 {
+            let target_yaw = self.velocity.x.atan2(-self.velocity.z);
+            let diff = (target_yaw - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            self.yaw += diff * (1.0 - (-10.0 * dt).exp());
+        }
+        let target_amount = (horizontal_speed / self.kind.walk_speed().max(0.1)).clamp(0.0, 1.3);
+        self.move_amount += (target_amount - self.move_amount) * (1.0 - (-8.0 * dt).exp());
+        if self.on_ground && horizontal_speed > 0.2 {
+            self.walk_phase += horizontal_speed * dt * 2.6;
+        }
+
+        attack
+    }
+}
+
+/// Gestion des créatures : mise à jour, apparitions autour du joueur, combat.
+pub struct Creatures {
+    list: Vec<Creature>,
+    next_id: u32,
+    spawn_timer: f32,
+    rng: Rng,
+}
+
+/// Nombre maximal de Sylvains et de Ronciers simultanés.
+pub const MAX_SYLVAINS: usize = 6;
+pub const MAX_RONCIERS: usize = 4;
+
+impl Creatures {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            list: Vec::new(),
+            next_id: 1,
+            spawn_timer: 1.0,
+            rng: Rng::new(seed ^ 0xC0FF_EE15_EED0),
+        }
+    }
+
+    pub fn list(&self) -> &[Creature] {
+        &self.list
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn count(&self, kind: CreatureKind) -> usize {
+        self.list.iter().filter(|creature| creature.kind == kind).count()
+    }
+
+    /// Met à jour toutes les créatures, gère les apparitions et renvoie les attaques à appliquer.
+    pub fn update(
+        &mut self,
+        dt: f32,
+        world: &World,
+        player_pos: Vec3,
+        player_move: f32,
+        player_alive: bool,
+    ) -> Vec<AttackEvent> {
+        let mut attacks = Vec::new();
+        for creature in self.list.iter_mut() {
+            if let Some(attack) =
+                creature.update(dt, world, player_pos, player_move, player_alive, &mut self.rng)
+            {
+                attacks.push(attack);
+            }
+        }
+
+        // Retire les créatures mortes, tombées hors du monde ou trop lointaines.
+        self.list.retain(|creature| {
+            !creature.is_dead()
+                && creature.position.y > -12.0
+                && creature.horizontal_distance_to(player_pos) < 72.0
+        });
+
+        // Apparitions périodiques.
+        self.spawn_timer -= dt;
+        if self.spawn_timer <= 0.0 {
+            self.spawn_timer = 1.6;
+            if self.count(CreatureKind::Sylvain) < MAX_SYLVAINS {
+                self.try_spawn(world, player_pos, CreatureKind::Sylvain);
+            }
+            if self.count(CreatureKind::Roncier) < MAX_RONCIERS && self.rng.chance(0.55) {
+                self.try_spawn(world, player_pos, CreatureKind::Roncier);
+            }
+        }
+        attacks
+    }
+
+    fn try_spawn(&mut self, world: &World, player_pos: Vec3, kind: CreatureKind) {
+        for _ in 0..6 {
+            let angle = self.rng.range(0.0, std::f32::consts::TAU);
+            let radius = self.rng.range(10.0, 22.0);
+            let x = (player_pos.x + angle.cos() * radius).floor() as i32;
+            let z = (player_pos.z + angle.sin() * radius).floor() as i32;
+            let Some(surface_y) = find_ground(world, x, z) else {
+                continue;
+            };
+            let ground = world.get_block(x, surface_y - 1, z);
+            let on_grass = ground == Block::Grass.id();
+            let on_sand = ground == Block::Sand.id();
+            if !(on_grass || (on_sand && kind == CreatureKind::Sylvain)) {
+                continue;
+            }
+            let position = Vec3::new(x as f32 + 0.5, surface_y as f32, z as f32 + 0.5);
+            if self
+                .list
+                .iter()
+                .any(|creature| creature.position.distance(position) < 2.5)
+            {
+                continue;
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            self.list.push(Creature::new(id, kind, position, &mut self.rng));
+            return;
+        }
+    }
+
+    /// Ajoute une créature à une position précise (outils et tests).
+    pub fn spawn_at(&mut self, kind: CreatureKind, position: Vec3) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.list
+            .push(Creature::new(id, kind, position, &mut self.rng));
+        id
+    }
+
+    /// Lance un rayon contre les créatures ; renvoie l'indice et la distance du plus proche touché.
+    pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<(usize, f32)> {
+        let dir = direction.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return None;
+        }
+        let mut best: Option<(usize, f32)> = None;
+        for (index, creature) in self.list.iter().enumerate() {
+            if let Some(distance) = ray_aabb(origin, dir, &creature.aabb(), max_distance) {
+                if best.map_or(true, |(_, best_distance)| distance < best_distance) {
+                    best = Some((index, distance));
+                }
+            }
+        }
+        best
+    }
+
+    /// Inflige des dégâts à la créature `index`. Renvoie les objets lâchés si elle meurt.
+    pub fn hit(&mut self, index: usize, damage: f32, from: Vec3) -> Option<Vec<(ItemId, u32)>> {
+        let creature = self.list.get_mut(index)?;
+        let died = creature.take_damage(damage, from);
+        if died {
+            let drops = creature.kind.drops().to_vec();
+            self.list.remove(index);
+            Some(drops)
+        } else {
+            None
+        }
+    }
+}
+
+/// Altitude de la première case d'air au-dessus d'un sol solide (avec deux cases de dégagement).
+pub fn find_ground(world: &World, x: i32, z: i32) -> Option<i32> {
+    let mut y = WORLD_HEIGHT - 3;
+    while y >= 1 {
+        if world.is_solid(x, y, z) && !world.is_solid(x, y + 1, z) && !world.is_solid(x, y + 2, z) {
+            return Some(y + 1);
+        }
+        y -= 1;
+    }
+    None
+}
+
+/// Intersection rayon / boîte englobante (méthode des dalles). Renvoie la distance d'entrée.
+pub fn ray_aabb(origin: Vec3, direction: Vec3, aabb: &Aabb, max_distance: f32) -> Option<f32> {
+    let mut t_min = 0.0f32;
+    let mut t_max = max_distance;
+    for axis in 0..3 {
+        let o = origin[axis];
+        let d = direction[axis];
+        let min = aabb.min[axis];
+        let max = aabb.max[axis];
+        if d.abs() < 1e-6 {
+            if o < min || o > max {
+                return None;
+            }
+            continue;
+        }
+        let mut t1 = (min - o) / d;
+        let mut t2 = (max - o) / d;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        t_min = t_min.max(t1);
+        t_max = t_max.min(t2);
+        if t_min > t_max {
+            return None;
+        }
+    }
+    Some(t_min)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aube_engine::core::rng::Rng;
+    use glam::IVec3;
+
+    fn loaded_world(radius: i32) -> World {
+        let mut world = World::new("test", 2026, radius);
+        let spawn = world.spawn_point();
+        world.update_streaming(IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32), usize::MAX);
+        world
+    }
+
+    #[test]
+    fn creature_falls_onto_the_ground() {
+        let world = loaded_world(2);
+        let spawn = world.spawn_point();
+        let mut rng = Rng::new(7);
+        let position = spawn + Vec3::new(3.0, 4.0, 0.0);
+        let mut creature = Creature::new(1, CreatureKind::Sylvain, position, &mut rng);
+        creature.wander_dir = Vec3::ZERO;
+        creature.state_timer = 100.0;
+        for _ in 0..180 {
+            creature.update(1.0 / 60.0, &world, spawn, 0.0, true, &mut rng);
+        }
+        assert!(creature.on_ground, "la créature doit atterrir");
+        assert!(creature.position.y >= 1.0);
+    }
+
+    #[test]
+    fn sylvain_flees_when_startled() {
+        // Plateforme plate suspendue dans le vide : test déterministe, indépendant du relief.
+        let mut world = loaded_world(2);
+        for x in 2..=22 {
+            for z in 6..=12 {
+                let _ = world.set_block(x, 44, z, Block::Stone.id());
+                for y in 45..=48 {
+                    let _ = world.set_block(x, y, z, Block::Air.id());
+                }
+            }
+        }
+        let player = Vec3::new(6.5, 45.0, 9.5);
+        let mut rng = Rng::new(11);
+        let mut sylvain =
+            Creature::new(1, CreatureKind::Sylvain, Vec3::new(10.5, 45.0, 9.5), &mut rng);
+        sylvain.startle(player);
+        for _ in 0..150 {
+            sylvain.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
+        }
+        let after = sylvain.horizontal_distance_to(player);
+        assert!(after > 11.0, "le Sylvain devrait fuir : distance {after}");
+        assert!(sylvain.position.x > 17.0, "x final = {}", sylvain.position.x);
+        // Il reste sur la plateforme (il ne traverse pas le sol).
+        assert!((sylvain.position.y - 45.0).abs() < 0.05, "y final = {}", sylvain.position.y);
+    }
+
+    #[test]
+    fn roncier_chases_and_attacks_the_player() {
+        let world = loaded_world(2);
+        let spawn = world.spawn_point();
+        let mut creatures = Creatures::new(2026);
+        let start = spawn + Vec3::new(6.0, 0.5, 0.0);
+        creatures.spawn_at(CreatureKind::Roncier, start);
+        let mut attacks = Vec::new();
+        for _ in 0..600 {
+            attacks.extend(creatures.update(1.0 / 60.0, &world, spawn, 0.0, true));
+            if !attacks.is_empty() {
+                break;
+            }
+        }
+        assert!(!attacks.is_empty(), "le Roncier aurait dû atteindre et frapper le joueur");
+        assert_eq!(attacks[0].damage, 2.0);
+        let distance = creatures.list()[0].horizontal_distance_to(spawn);
+        assert!(distance < 2.2, "distance finale : {distance}");
+    }
+
+    #[test]
+    fn hit_kills_and_returns_drops() {
+        let mut creatures = Creatures::new(1);
+        let id = creatures.spawn_at(CreatureKind::Roncier, Vec3::new(0.0, 40.0, 0.0));
+        assert_eq!(id, 1);
+        assert!(creatures.hit(0, 3.0, Vec3::new(1.0, 40.0, 0.0)).is_none());
+        assert_eq!(creatures.len(), 1);
+        let drops = creatures.hit(0, 100.0, Vec3::new(1.0, 40.0, 0.0)).unwrap();
+        assert_eq!(drops, vec![(ItemId::ThornShard, 1)]);
+        assert!(creatures.is_empty());
+    }
+
+    #[test]
+    fn raycast_finds_creature_in_front() {
+        let mut creatures = Creatures::new(1);
+        creatures.spawn_at(CreatureKind::Sylvain, Vec3::new(0.5, 40.0, 0.5));
+        // La créature regarde vers -Z ; son AABB s'étend de y=40 à 41.3 autour de (0.5, 0.5).
+        let hit = creatures.raycast(Vec3::new(0.5, 40.6, 4.0), Vec3::new(0.0, 0.0, -1.0), 6.0);
+        let (index, distance) = hit.expect("la créature doit être touchée");
+        assert_eq!(index, 0);
+        // Le bord avant de la boîte est à z = 0.5 + 0.38 = 0.88 → distance ≈ 3.12.
+        assert!((distance - 3.12).abs() < 0.05, "distance = {distance}");
+        assert!(creatures.raycast(Vec3::new(0.5, 40.6, 4.0), Vec3::new(0.0, 1.0, 0.0), 6.0).is_none());
+        assert!(creatures.raycast(Vec3::new(0.5, 40.6, 4.0), Vec3::new(0.0, 0.0, -1.0), 2.0).is_none());
+    }
+
+    #[test]
+    fn creatures_spawn_around_the_player_and_respect_caps() {
+        let world = loaded_world(2);
+        let spawn = world.spawn_point();
+        let mut creatures = Creatures::new(99);
+        for _ in 0..60 * 60 {
+            creatures.update(1.0 / 60.0, &world, spawn, 0.0, true);
+        }
+        assert!(creatures.count(CreatureKind::Sylvain) >= 1, "des Sylvains devraient apparaître");
+        assert!(creatures.count(CreatureKind::Sylvain) <= MAX_SYLVAINS);
+        assert!(creatures.count(CreatureKind::Roncier) <= MAX_RONCIERS);
+        for creature in creatures.list() {
+            let distance = creature.horizontal_distance_to(spawn);
+            assert!(distance < 72.0);
+            // Les créatures restent dans les chunks chargés (pas de chute dans le vide).
+            assert!(creature.position.y > 0.0);
+        }
+    }
+}

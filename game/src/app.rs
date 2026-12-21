@@ -1,0 +1,1028 @@
+//! Application Aubelande : fenêtre, boucle d'événements, session de jeu et rendu.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use glam::{IVec3, Mat4, Vec3};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
+
+use aube_engine::camera::{Camera, CameraPose, ThirdPersonCamera};
+use aube_engine::core::input::{MOUSE_LEFT, MOUSE_RIGHT};
+use aube_engine::core::rng::mix64;
+use aube_engine::core::config::GameConfig;
+use aube_engine::core::{InputState, Time};
+use aube_engine::physics::{self, Aabb};
+use aube_engine::renderer::mesh::MeshData;
+use aube_engine::renderer::{
+    CameraFrame, EguiHost, FrameData, HORIZON_COLOR, Renderer, SUN_DIRECTION,
+};
+use aube_engine::save::{SaveManager, WorldSummary};
+use aube_engine::voxel::block::{Block, tile};
+use aube_engine::voxel::mesher::mesh_chunk;
+use aube_engine::world::World;
+
+use crate::crafting::RECIPES;
+use crate::gameplay::{build_creature_mesh, load_game, save_game, Creatures};
+use crate::inventory::{HOTBAR_SIZE, ItemId};
+use crate::player::model::build_player_mesh;
+use crate::player::Player;
+use crate::ui;
+
+/// Intervalle de sauvegarde automatique en jeu (secondes).
+const AUTOSAVE_INTERVAL: f32 = 45.0;
+/// Portée maximale d'interaction avec les blocs.
+const REACH_BLOCKS: f32 = 6.0;
+/// Portée maximale des coups portés aux créatures.
+const REACH_CREATURES: f32 = 4.0;
+/// Durée d'affichage d'une notification.
+const TOAST_DURATION: f32 = 3.2;
+
+const HOTBAR_KEYS: [KeyCode; HOTBAR_SIZE] = [
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+    KeyCode::Digit6,
+    KeyCode::Digit7,
+    KeyCode::Digit8,
+    KeyCode::Digit9,
+];
+
+/// Options de lancement transmises par `main`.
+pub struct StartupOptions {
+    pub config_path: PathBuf,
+    pub saves_dir: PathBuf,
+    pub auto_world: Option<String>,
+    pub auto_seed: Option<u64>,
+}
+
+/// Écran courant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    MainMenu,
+    Playing,
+}
+
+/// Bloc en cours de minage.
+struct MiningState {
+    block: IVec3,
+    progress: f32,
+}
+
+/// Partie en cours.
+struct Session {
+    dir_name: Option<String>,
+    world: World,
+    player: Player,
+    camera: ThirdPersonCamera,
+    creatures: Creatures,
+    paused: bool,
+    inventory_open: bool,
+    near_workbench: bool,
+    mining: Option<MiningState>,
+    /// Bloc visé (contour blanc), absent si une créature est visée ou si rien n'est à portée.
+    target_outline: Option<IVec3>,
+    toast: Option<(String, f32)>,
+    save_status: Option<(String, f32)>,
+    autosave_timer: f32,
+    last_pose: Option<CameraPose>,
+}
+
+impl Session {
+    fn new(dir_name: Option<String>, world: World, player: Player) -> Self {
+        let creatures = Creatures::new(world.seed());
+        Self {
+            dir_name,
+            world,
+            player,
+            camera: ThirdPersonCamera::new(),
+            creatures,
+            paused: false,
+            inventory_open: false,
+            near_workbench: false,
+            mining: None,
+            target_outline: None,
+            toast: None,
+            save_status: None,
+            autosave_timer: 0.0,
+            last_pose: None,
+        }
+    }
+
+    /// Vrai si la simulation et les commandes de jeu sont actives.
+    fn input_locked(&self) -> bool {
+        !self.paused && !self.inventory_open
+    }
+
+    fn set_toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), TOAST_DURATION));
+    }
+}
+
+/// Application complète : état persistant entre les événements de la fenêtre.
+pub struct GameApp {
+    config: GameConfig,
+    input: InputState,
+    time: Time,
+    saves: SaveManager,
+    startup_world: Option<(String, Option<u64>)>,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    egui: Option<EguiHost>,
+    atlas_ui: Option<egui::TextureId>,
+    screen: Screen,
+    session: Option<Session>,
+    /// Monde décoratif affiché derrière le menu principal.
+    menu_world: Option<World>,
+    worlds: Vec<WorldSummary>,
+    menu_message: Option<String>,
+    cursor_locked: bool,
+}
+
+impl GameApp {
+    pub fn new(options: StartupOptions) -> Self {
+        let config = GameConfig::load_or_default(&options.config_path);
+        let saves = SaveManager::new(&options.saves_dir);
+        let worlds = saves.list_worlds();
+        Self {
+            config,
+            input: InputState::new(),
+            time: Time::new(),
+            saves,
+            startup_world: options.auto_world.map(|name| (name, options.auto_seed)),
+            window: None,
+            renderer: None,
+            egui: None,
+            atlas_ui: None,
+            screen: Screen::MainMenu,
+            session: None,
+            menu_world: None,
+            worlds,
+            menu_message: None,
+            cursor_locked: false,
+        }
+    }
+
+    /// Crée une nouvelle partie (monde généré, joueur au point de spawn).
+    fn start_new_game(&mut self, name: String, seed: u64) {
+        let radius = self.config.graphics.render_distance as i32;
+        let world = World::new(name, seed, radius);
+        let spawn = world.spawn_point();
+        let player = Player::new(spawn);
+        let mut session = Session::new(None, world, player);
+        session.set_toast("Bienvenue dans les Terres de l'Aube !");
+        self.begin_session(session);
+    }
+
+    /// Charge une partie existante depuis son dossier de sauvegarde.
+    fn load_existing(&mut self, dir_name: &str) {
+        let radius = self.config.graphics.render_distance as i32;
+        match load_game(&self.saves, dir_name, radius) {
+            Ok(loaded) => {
+                let spawn = loaded.world.spawn_point();
+                let player = match loaded.player {
+                    Some(save) => Player::from_save(save),
+                    None => Player::new(spawn),
+                };
+                let mut session = Session::new(Some(loaded.dir_name), loaded.world, player);
+                session.set_toast("Partie chargée");
+                self.begin_session(session);
+            }
+            Err(err) => {
+                log::error!("chargement de « {dir_name} » impossible : {err}");
+                self.menu_message = Some(format!("Impossible de charger cette sauvegarde : {err}"));
+            }
+        }
+    }
+
+    /// Active une session : charge les chunks autour du joueur, construit les maillages et capture la souris.
+    fn begin_session(&mut self, mut session: Session) {
+        self.menu_world = None;
+        self.menu_message = None;
+        {
+            let renderer = self.renderer.as_mut().expect("renderer");
+            renderer.clear_chunks();
+            let center = feet_center(session.player.position);
+            let _ = session.world.update_streaming(center, usize::MAX);
+            // Si la position sauvegardée est bloquée dans le décor, repli sur le point de spawn.
+            if physics::collides(&session.player.aabb(), &|x, y, z| {
+                session.world.is_solid(x, y, z)
+            }) {
+                session.player.position = session.world.spawn_point();
+                session.player.velocity = Vec3::ZERO;
+            }
+            upload_dirty_meshes(renderer, &mut session.world);
+        }
+        session.near_workbench = workbench_near(&session.world, session.player.position);
+        let name = session.world.name().to_string();
+        self.session = Some(session);
+        self.screen = Screen::Playing;
+        self.input.clear();
+        self.set_cursor_locked(true);
+        if let Some(window) = &self.window {
+            window.set_title(&format!("Aubelande — {name}"));
+        }
+    }
+
+    /// Revient au menu principal (après sauvegarde effectuée par l'appelant).
+    fn return_to_menu(&mut self) {
+        self.session = None;
+        self.menu_world = None;
+        self.screen = Screen::MainMenu;
+        self.menu_message = None;
+        self.worlds = self.saves.list_worlds();
+        self.set_cursor_locked(false);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.clear_chunks();
+        }
+        if let Some(window) = &self.window {
+            window.set_title(&self.config.window.title);
+        }
+        self.input.clear();
+    }
+
+    /// Sauvegarde la partie en cours si elle existe (fermeture de l'application).
+    fn save_on_exit(&mut self) {
+        if let Some(session) = self.session.as_mut() {
+            save_session(session, &self.saves);
+        }
+    }
+
+    fn set_cursor_locked(&mut self, locked: bool) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        if locked {
+            if window.set_cursor_grab(CursorGrabMode::Locked).is_err()
+                && window.set_cursor_grab(CursorGrabMode::Confined).is_err()
+            {
+                log::warn!("capture de la souris indisponible sur ce système");
+            }
+            window.set_cursor_visible(false);
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+        }
+        self.cursor_locked = locked;
+    }
+
+    /// Gère les touches de jeu (hors saisie de texte egui).
+    fn handle_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::F11 => {
+                if let Some(window) = &self.window {
+                    let fullscreen = if window.fullscreen().is_some() {
+                        None
+                    } else {
+                        Some(Fullscreen::Borderless(None))
+                    };
+                    window.set_fullscreen(fullscreen);
+                }
+            }
+            KeyCode::Escape => {
+                let mut lock_after: Option<bool> = None;
+                if let Some(session) = self.session.as_mut() {
+                    if session.inventory_open {
+                        session.inventory_open = false;
+                        lock_after = Some(true);
+                    } else if session.paused {
+                        session.paused = false;
+                        lock_after = Some(true);
+                    } else {
+                        session.paused = true;
+                        session.save_status = None;
+                        session.mining = None;
+                        lock_after = Some(false);
+                    }
+                }
+                if let Some(lock) = lock_after {
+                    self.set_cursor_locked(lock);
+                    self.input.clear();
+                }
+            }
+            KeyCode::KeyE => {
+                let mut lock_after: Option<bool> = None;
+                if let Some(session) = self.session.as_mut() {
+                    if session.paused {
+                        return;
+                    }
+                    if session.inventory_open {
+                        session.inventory_open = false;
+                        lock_after = Some(true);
+                    } else {
+                        session.inventory_open = true;
+                        session.mining = None;
+                        lock_after = Some(false);
+                    }
+                }
+                if let Some(lock) = lock_after {
+                    self.set_cursor_locked(lock);
+                    self.input.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render_frame(&mut self, window: &Arc<Window>, event_loop: &ActiveEventLoop) {
+        let dt = self.time.tick();
+        let aspect = {
+            let renderer = self.renderer.as_ref().expect("renderer");
+            let (width, height) = renderer.size();
+            width as f32 / height.max(1) as f32
+        };
+
+        // --- 1. Simulation, interactions et streaming des chunks ---
+        if let Some(session) = self.session.as_mut() {
+            if let Some((_, remaining)) = session.toast.as_mut() {
+                *remaining -= dt;
+                if *remaining <= 0.0 {
+                    session.toast = None;
+                }
+            }
+            if let Some((_, remaining)) = session.save_status.as_mut() {
+                *remaining -= dt;
+                if *remaining <= 0.0 {
+                    session.save_status = None;
+                }
+            }
+            session.autosave_timer += dt;
+            if session.autosave_timer >= AUTOSAVE_INTERVAL {
+                session.autosave_timer = 0.0;
+                if session.dir_name.is_some() {
+                    save_session(session, &self.saves);
+                }
+            }
+
+            if session.input_locked() {
+                if self.cursor_locked {
+                    let delta = self.input.mouse_delta();
+                    session
+                        .camera
+                        .handle_mouse(delta, self.config.controls.mouse_sensitivity);
+                    let scroll = self.input.scroll();
+                    if scroll.abs() > 0.0 {
+                        session.camera.zoom(scroll);
+                    }
+                }
+
+                session
+                    .player
+                    .update(dt, &self.input, true, session.camera.yaw, &session.world);
+
+                let attacks = session.creatures.update(
+                    dt,
+                    &session.world,
+                    session.player.position,
+                    session.player.move_amount,
+                    !session.player.is_dead(),
+                );
+                let mut died = false;
+                for attack in attacks {
+                    if session.player.take_damage(attack.damage, attack.from) {
+                        died = true;
+                    }
+                }
+                if died {
+                    let spawn = session.world.spawn_point();
+                    session.player.respawn(spawn);
+                    session.camera.yaw = 0.0;
+                    session.set_toast("Vous vous réveillez à l'orée de la forêt…");
+                }
+
+                let anchor = session.player.eye_anchor();
+                let pose = session.camera.update(dt, anchor, &session.world);
+
+                for (index, key) in HOTBAR_KEYS.iter().enumerate() {
+                    if self.input.was_key_pressed(*key) {
+                        session.player.selected = index;
+                    }
+                }
+
+                handle_interactions(session, pose, &self.input, dt);
+
+                let center = feet_center(session.player.position);
+                let streamed = session.world.update_streaming(center, 3);
+                let renderer = self.renderer.as_mut().expect("renderer");
+                for pos in streamed.unloaded {
+                    renderer.remove_chunk(pos);
+                }
+                upload_dirty_meshes(renderer, &mut session.world);
+                session.last_pose = Some(pose);
+            } else {
+                let anchor = session.player.eye_anchor();
+                let pose = session.camera.update(0.0, anchor, &session.world);
+                session.mining = None;
+                session.last_pose = Some(pose);
+            }
+        } else if self.menu_world.is_none() {
+            // Prépare le décor 3D du menu principal.
+            let renderer = self.renderer.as_mut().expect("renderer");
+            renderer.clear_chunks();
+            let mut world = build_menu_world();
+            upload_dirty_meshes(renderer, &mut world);
+            self.menu_world = Some(world);
+        }
+
+        // --- 2. Maillage des entités et caméra ---
+        let elapsed = self.time.elapsed() as f32;
+        let fov = self.config.graphics.fov_degrees;
+        let mut entity_mesh = MeshData::default();
+        let camera_frame: CameraFrame;
+        if let Some(session) = self.session.as_ref() {
+            let pose = session.last_pose.unwrap_or_else(|| CameraPose {
+                eye: session.player.position + Vec3::new(0.0, 2.6, 6.0),
+                target: session.player.eye_anchor(),
+                forward: Vec3::new(0.0, 0.0, -1.0),
+            });
+            if let Some(block) = session.target_outline {
+                push_block_outline(&mut entity_mesh, block);
+            }
+            build_player_mesh(&mut entity_mesh, &session.player, elapsed);
+            for creature in session.creatures.list() {
+                if creature.position.distance(session.player.position) < 64.0 {
+                    build_creature_mesh(&mut entity_mesh, creature, elapsed);
+                }
+            }
+            let fog_end = (session.world.chunk_radius() as f32 * 16.0 - 2.0).max(24.0);
+            let projection = Camera::new(aspect, fov);
+            camera_frame = CameraFrame {
+                view_proj: projection.view_projection(pose.eye, pose.target),
+                eye: pose.eye,
+                sun_dir: Vec3::from_array(SUN_DIRECTION).normalize(),
+                fog_color: HORIZON_COLOR,
+                fog_start: fog_end * 0.55,
+                fog_end,
+            };
+        } else {
+            let (eye, target) = menu_camera(self.menu_world.as_ref(), elapsed);
+            let projection = Camera::new(aspect, fov);
+            camera_frame = CameraFrame {
+                view_proj: projection.view_projection(eye, target),
+                eye,
+                sun_dir: Vec3::from_array(SUN_DIRECTION).normalize(),
+                fog_color: HORIZON_COLOR,
+                fog_start: 38.0,
+                fog_end: 86.0,
+            };
+        }
+
+        // --- 3. Interface egui ---
+        let screen = self.screen;
+        let locked = self.cursor_locked;
+        let fps = self.time.fps();
+        let atlas_ui = self.atlas_ui.unwrap_or(egui::TextureId::Managed(0));
+        let mut session_opt = self.session.take();
+        let mut menu_action = ui::MenuAction::default();
+        let mut pause_action = ui::PauseAction::default();
+        let mut inventory_action = ui::InventoryAction::default();
+        let ui_frame = {
+            let egui_host = self.egui.as_mut().expect("egui");
+            let saves = &self.worlds;
+            let menu_message = self.menu_message.as_deref();
+            let version = env!("CARGO_PKG_VERSION");
+            egui_host.run(window.as_ref(), |ctx| match screen {
+                Screen::MainMenu => {
+                    menu_action = ui::main_menu(ctx, saves, version, menu_message);
+                }
+                Screen::Playing => {
+                    if let Some(session) = session_opt.as_mut() {
+                        let fx = session.player.position.x.floor() as i32;
+                        let fy = session.player.position.y.floor() as i32;
+                        let fz = session.player.position.z.floor() as i32;
+                        let biome = session.world.biome_at(fx, fz);
+                        let target_name = session.target_outline.and_then(|p| {
+                            Block::from_id(session.world.get_block(p.x, p.y, p.z))
+                                .map(|block| block.display_name())
+                        });
+                        let info = ui::HudInfo {
+                            world_name: session.world.name(),
+                            biome: biome.display_name(),
+                            fps,
+                            position: [fx, fy, fz],
+                            near_workbench: session.near_workbench,
+                            locked,
+                            mining_progress: session.mining.as_ref().map(|m| m.progress),
+                            toast: session.toast.as_ref().map(|(text, _)| text.as_str()),
+                            target_name,
+                            message: session.save_status.as_ref().map(|(text, _)| text.as_str()),
+                        };
+                        ui::hud(ctx, atlas_ui, &session.player, &info);
+                        if session.paused {
+                            let status = session.save_status.as_ref().map(|(text, _)| text.as_str());
+                            pause_action = ui::pause_menu(
+                                ctx,
+                                session.world.name(),
+                                session.world.seed(),
+                                status,
+                            );
+                        } else if session.inventory_open {
+                            inventory_action = ui::inventory_window(
+                                ctx,
+                                atlas_ui,
+                                &mut session.player.inventory,
+                                session.near_workbench,
+                            );
+                        }
+                    }
+                }
+            })
+        };
+        self.session = session_opt;
+
+        // --- 4. Application des actions d'interface ---
+        let mut scene_changed = false;
+        match screen {
+            Screen::MainMenu => {
+                if menu_action.start_new {
+                    let seed = random_seed();
+                    let name = format!("Aubelande {seed}");
+                    self.start_new_game(name, seed);
+                    scene_changed = true;
+                } else if let Some(dir) = menu_action.load_world {
+                    self.load_existing(&dir);
+                    scene_changed = self.session.is_some();
+                } else if menu_action.quit {
+                    self.save_on_exit();
+                    event_loop.exit();
+                    self.input.end_frame();
+                    return;
+                }
+            }
+            Screen::Playing => {
+                let mut lock_after: Option<bool> = None;
+                let mut exit_after = false;
+                let mut to_menu = false;
+                let mut crafted: Option<usize> = None;
+                if let Some(session) = self.session.as_mut() {
+                    if pause_action.resume {
+                        session.paused = false;
+                        lock_after = Some(true);
+                    }
+                    if pause_action.save {
+                        save_session(session, &self.saves);
+                    }
+                    if pause_action.quit_to_menu || pause_action.quit_game {
+                        save_session(session, &self.saves);
+                        to_menu = pause_action.quit_to_menu;
+                        exit_after = pause_action.quit_game;
+                    }
+                    if let Some(index) = inventory_action.craft {
+                        if let Some(recipe) = RECIPES.get(index) {
+                            if recipe.craft(&mut session.player.inventory, session.near_workbench) {
+                                crafted = Some(index);
+                            }
+                        }
+                    }
+                    if inventory_action.close && !exit_after && !to_menu {
+                        session.inventory_open = false;
+                        lock_after = Some(true);
+                    }
+                }
+                if let (Some(index), Some(session)) = (crafted, self.session.as_mut()) {
+                    if let Some(recipe) = RECIPES.get(index) {
+                        session.set_toast(format!(
+                            "Fabriqué : {} ×{}",
+                            recipe.output.item.display_name(),
+                            recipe.output.count
+                        ));
+                    }
+                }
+                if to_menu {
+                    self.return_to_menu();
+                    scene_changed = true;
+                }
+                if exit_after {
+                    event_loop.exit();
+                    self.input.end_frame();
+                    return;
+                }
+                if let Some(lock) = lock_after {
+                    self.set_cursor_locked(lock);
+                    self.input.clear();
+                }
+            }
+        }
+
+        if scene_changed {
+            window.request_redraw();
+            self.input.end_frame();
+            return;
+        }
+
+        // --- 5. Rendu ---
+        let frame = FrameData {
+            camera: camera_frame,
+            entities: Some(&entity_mesh),
+            ui: Some(&ui_frame),
+        };
+        {
+            let renderer = self.renderer.as_mut().expect("renderer");
+            if let Err(err) = renderer.render(&frame) {
+                log::error!("erreur de rendu : {err}");
+            }
+        }
+        self.input.end_frame();
+    }
+}
+
+impl ApplicationHandler for GameApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes()
+            .with_title(&self.config.window.title)
+            .with_inner_size(LogicalSize::new(
+                self.config.window.width as f64,
+                self.config.window.height as f64,
+            ))
+            .with_min_inner_size(LogicalSize::new(960.0, 540.0));
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(err) => {
+                log::error!("impossible de créer la fenêtre : {err}");
+                event_loop.exit();
+                return;
+            }
+        };
+        let renderer = match Renderer::new(window.clone(), self.config.graphics.vsync) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                log::error!("initialisation graphique impossible : {err}");
+                event_loop.exit();
+                return;
+            }
+        };
+        let mut egui_host =
+            EguiHost::new(window.as_ref(), renderer.device(), renderer.surface_format());
+        let atlas_ui = egui_host.register_texture(
+            renderer.device(),
+            renderer.atlas_view(),
+            wgpu::FilterMode::Nearest,
+        );
+        log::info!("Aube Engine prêt : {}", renderer.adapter_label());
+
+        self.window = Some(window);
+        self.renderer = Some(renderer);
+        self.egui = Some(egui_host);
+        self.atlas_ui = Some(atlas_ui);
+        self.worlds = self.saves.list_worlds();
+
+        // Démarrage direct demandé en ligne de commande (--world / --seed).
+        if let Some((name, seed)) = self.startup_world.take() {
+            let existing = self
+                .worlds
+                .iter()
+                .find(|world| world.name.eq_ignore_ascii_case(&name) || world.dir_name == name)
+                .map(|world| world.dir_name.clone());
+            if let Some(dir_name) = existing {
+                self.load_existing(&dir_name);
+            } else {
+                self.start_new_game(name, seed.unwrap_or_else(random_seed));
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        // egui traite l'événement en premier et indique s'il est consommé.
+        let consumed = match self.egui.as_mut() {
+            Some(egui_host) => egui_host.on_window_event(window.as_ref(), &event).consumed,
+            None => false,
+        };
+
+        match event {
+            WindowEvent::CloseRequested => {
+                self.save_on_exit();
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::RedrawRequested => self.render_frame(&window, event_loop),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let pressed = event.state == ElementState::Pressed;
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    self.input.set_key(code, pressed);
+                    if pressed && !event.repeat && !consumed {
+                        self.handle_key(code);
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if !consumed {
+                    self.input.set_mouse_button(button, state == ElementState::Pressed);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let amount = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(position) => position.y as f32 / 40.0,
+                };
+                if !consumed && self.cursor_locked {
+                    self.input.add_scroll(amount);
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.input.clear();
+                if self.cursor_locked {
+                    if let Some(session) = self.session.as_mut() {
+                        if session.input_locked() {
+                            session.paused = true;
+                            session.mining = None;
+                        }
+                    }
+                    self.set_cursor_locked(false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _device_id: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            if self.cursor_locked {
+                self.input.add_mouse_delta(delta.0 as f32, delta.1 as f32);
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.save_on_exit();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fonctions utilitaires
+// ---------------------------------------------------------------------------
+
+fn feet_center(position: Vec3) -> IVec3 {
+    IVec3::new(
+        position.x.floor() as i32,
+        position.y.floor() as i32,
+        position.z.floor() as i32,
+    )
+}
+
+/// Graine pseudo-aléatoire à partir de l'horloge.
+fn random_seed() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0x00A0_BE1A_4D00_0001);
+    mix64(nanos ^ 0xA0BE_1A4D) & 0x7FFF_FFFF
+}
+
+/// Monde décoratif du menu : petit îlot forestier fixe, entièrement chargé.
+fn build_menu_world() -> World {
+    let mut world = World::new("Aubelande", 2026, 3);
+    let spawn = world.spawn_point();
+    world.update_streaming(feet_center(spawn), usize::MAX);
+    world
+}
+
+/// Caméra orbitale lente autour du point de spawn pour le décor du menu.
+fn menu_camera(world: Option<&World>, elapsed: f32) -> (Vec3, Vec3) {
+    let Some(world) = world else {
+        return (Vec3::new(8.5, 54.0, 8.5), Vec3::new(8.5, 40.0, 0.0));
+    };
+    let spawn = world.spawn_point();
+    let angle = elapsed * 0.05 + 0.9;
+    let eye = spawn
+        + Vec3::new(
+            angle.cos() * 14.0,
+            8.5 + (elapsed * 0.17).sin() * 0.5,
+            angle.sin() * 14.0,
+        );
+    (eye, spawn + Vec3::new(0.0, 1.5, 0.0))
+}
+
+/// Envoie au renderer tous les maillages de chunks marqués comme modifiés.
+fn upload_dirty_meshes(renderer: &mut Renderer, world: &mut World) -> usize {
+    let dirty = world.take_dirty_meshes();
+    let count = dirty.len();
+    for pos in dirty {
+        if let Some(chunk) = world.chunk(pos) {
+            let mesh = mesh_chunk(chunk, pos.origin(), &|x, y, z| world.get_block(x, y, z));
+            renderer.upload_chunk(pos, &mesh);
+        }
+    }
+    count
+}
+
+/// Sauvegarde la session et met à jour le message affiché.
+fn save_session(session: &mut Session, saves: &SaveManager) {
+    match save_game(saves, &session.world, &session.player, session.dir_name.as_deref()) {
+        Ok(dir) => {
+            log::info!("partie sauvegardée dans « {dir} »");
+            session.dir_name = Some(dir);
+            session.save_status = Some(("Partie sauvegardée".to_string(), 3.0));
+        }
+        Err(err) => {
+            log::error!("échec de sauvegarde : {err}");
+            session.save_status = Some((format!("Échec de sauvegarde : {err}"), 5.0));
+        }
+    }
+}
+
+/// Vrai s'il y a un établi à portée du joueur (≤ 4 blocs).
+fn workbench_near(world: &World, feet: Vec3) -> bool {
+    const RANGE: i32 = 4;
+    let bx = feet.x.floor() as i32;
+    let by = feet.y.floor() as i32;
+    let bz = feet.z.floor() as i32;
+    for dy in -3..=3 {
+        for dz in -RANGE..=RANGE {
+            for dx in -RANGE..=RANGE {
+                if world.get_block(bx + dx, by + dy, bz + dz) == Block::CraftingTable.id() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Contour blanc fin autour d'un bloc visé (12 arêtes en volume).
+fn push_block_outline(mesh: &mut MeshData, block: IVec3) {
+    let base = Mat4::from_translation(block.as_vec3());
+    let lo = -0.004f32;
+    let hi = 1.004f32;
+    let thickness = 0.016f32;
+    for axis in 0..3 {
+        let (a, b) = match axis {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        };
+        for sa in [lo, hi - thickness] {
+            for sb in [lo, hi - thickness] {
+                let mut min = Vec3::splat(lo);
+                let mut max = Vec3::splat(hi);
+                min[a] = sa;
+                max[a] = sa + thickness;
+                min[b] = sb;
+                max[b] = sb + thickness;
+                mesh.push_box(base, min, max, tile::OUTLINE);
+            }
+        }
+    }
+}
+
+/// Casse, pose et combat : applique les actions souris du joueur.
+fn handle_interactions(session: &mut Session, pose: CameraPose, input: &InputState, dt: f32) {
+    // Blocs visés.
+    let block_hit = physics::raycast(pose.eye, pose.forward, REACH_BLOCKS, |x, y, z| {
+        session.world.is_solid(x, y, z)
+    });
+    let creature_hit = session.creatures.raycast(pose.eye, pose.forward, REACH_CREATURES);
+    let creature_first = match (&block_hit, creature_hit) {
+        (Some(hit), Some((_, creature_distance))) => creature_distance <= hit.distance,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    session.target_outline = if creature_first {
+        None
+    } else {
+        block_hit.map(|hit| hit.block)
+    };
+
+    // Attaque au corps à corps (clic gauche sur une créature).
+    if input.was_mouse_pressed(MOUSE_LEFT) && creature_first && session.player.attack_cooldown <= 0.0
+    {
+        if let Some((index, _)) = creature_hit {
+            let damage = session.player.attack_damage();
+            session.player.attack_cooldown = 0.38;
+            session.player.attack_anim = 1.0;
+            let kind_name = session
+                .creatures
+                .list()
+                .get(index)
+                .map(|creature| creature.kind.display_name())
+                .unwrap_or("Créature");
+            if let Some(drops) = session.creatures.hit(index, damage, pose.eye) {
+                let mut gains = Vec::new();
+                for (item, count) in drops {
+                    let leftover = session.player.inventory.add_item(item, count);
+                    let gained = count - leftover;
+                    if gained > 0 {
+                        gains.push(format!("{} ×{}", item.display_name(), gained));
+                    }
+                }
+                if gains.is_empty() {
+                    session.set_toast(format!("{kind_name} vaincu"));
+                } else {
+                    session.set_toast(format!("{kind_name} vaincu : {}", gains.join(", ")));
+                }
+            }
+        }
+    }
+
+    // Minage : maintenir le clic gauche sur un bloc.
+    if input.is_mouse_down(MOUSE_LEFT) && !creature_first {
+        if let Some(hit) = block_hit {
+            if let Some(block) = Block::from_id(session.world.get_block(hit.block.x, hit.block.y, hit.block.z))
+                .filter(|block| block.is_breakable())
+            {
+                let mining_time = session.player.mining_time_for(block).max(0.05);
+                let entry = match &mut session.mining {
+                    Some(state) if state.block == hit.block => state,
+                    other => {
+                        *other = Some(MiningState {
+                            block: hit.block,
+                            progress: 0.0,
+                        });
+                        other.as_mut().expect("état de minage créé")
+                    }
+                };
+                if entry.progress <= 0.0 {
+                    session.player.attack_anim = 1.0;
+                }
+                entry.progress += dt / mining_time;
+                if entry.progress >= 1.0 {
+                    if session
+                        .world
+                        .set_block(hit.block.x, hit.block.y, hit.block.z, Block::Air.id())
+                    {
+                        if let Some(item) = ItemId::from_block(block) {
+                            let leftover = session.player.inventory.add_item(item, 1);
+                            if leftover > 0 {
+                                session.set_toast("Inventaire plein !");
+                            }
+                        }
+                        session.player.attack_anim = 1.0;
+                    }
+                    session.mining = None;
+                }
+            } else {
+                session.mining = None;
+            }
+        } else {
+            session.mining = None;
+        }
+    } else {
+        session.mining = None;
+    }
+
+    // Pose d'un bloc : clic droit.
+    if input.was_mouse_pressed(MOUSE_RIGHT) {
+        if let Some(hit) = block_hit {
+            let selected_index = session.player.selected;
+            let item = session
+                .player
+                .inventory
+                .selected(selected_index)
+                .map(|stack| stack.item);
+            if let Some(block) = item.and_then(|item| item.block()) {
+                let place = hit.place_at;
+                let inside_world = (0..aube_engine::world::WORLD_HEIGHT).contains(&place.y);
+                if inside_world
+                    && session.world.get_block(place.x, place.y, place.z) == Block::Air.id()
+                {
+                    let cell = Aabb::new(
+                        Vec3::new(place.x as f32, place.y as f32, place.z as f32),
+                        Vec3::new(place.x as f32 + 1.0, place.y as f32 + 1.0, place.z as f32 + 1.0),
+                    );
+                    let blocks_player = cell.intersects(&session.player.aabb());
+                    let blocks_creature = session
+                        .creatures
+                        .list()
+                        .iter()
+                        .any(|creature| cell.intersects(&creature.aabb()));
+                    if blocks_player || blocks_creature {
+                        session.set_toast("Place occupée");
+                    } else if session
+                        .world
+                        .set_block(place.x, place.y, place.z, block.id())
+                    {
+                        session.player.inventory.consume_selected(selected_index);
+                        session.player.attack_anim = 0.6;
+                        let was_near = session.near_workbench;
+                        session.near_workbench = workbench_near(&session.world, session.player.position);
+                        if block == Block::CraftingTable && session.near_workbench && !was_near {
+                            session.set_toast("Établi à proximité : recettes avancées disponibles (E)");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
