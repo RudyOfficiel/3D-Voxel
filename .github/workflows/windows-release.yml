@@ -1,0 +1,70 @@
+name: Compilation Windows et release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Lie la bibliothèque C statiquement : l'exécutable ne dépend pas du paquet
+  # redistribuable Visual C++ pour fonctionner sur un PC Windows.
+  RUSTFLAGS: "-C target-feature=+crt-static"
+
+jobs:
+  windows:
+    name: Tester, compiler et publier (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Lancer les tests
+        run: cargo test --workspace --features aube-engine/noop --locked
+
+      - name: Compiler le jeu en release
+        run: cargo build --release -p aube-game --locked
+
+      - name: Enregistrer l'exécutable en artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aubelande-windows-x64
+          path: target/release/aubelande.exe
+          if-no-files-found: error
+
+      - name: Publier la release GitHub
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Aubelande ${{ github.ref_name }}
+          body: |
+            Version Windows 64 bits d'Aubelande (${{ github.ref_name }}).
+
+            ## Téléchargement
+            Téléchargez `aubelande.exe` ci-dessous et lancez-le. Rust n'est pas nécessaire.
+
+            ## Premier lancement
+            Windows peut afficher un avertissement SmartScreen, car l'exécutable n'est pas signé.
+            Cliquez sur « Informations complémentaires », puis sur « Exécuter quand même ».
+
+            Le jeu crée ses sauvegardes dans le dossier `saves` et sa configuration dans `aube_config.toml`,
+            dans le dossier courant (à côté de l'exécutable si vous le lancez par double-clic).
+
+            ## Commandes
+            - ZQSD (AZERTY) ou WASD (QWERTY) : se déplacer
+            - Souris : regarder autour du personnage ; molette : zoomer
+            - Maj : courir ; Espace : sauter
+            - Clic gauche : casser un bloc ou attaquer (maintenir pour miner)
+            - Clic droit : poser le bloc sélectionné ; touches 1 à 9 : barre rapide
+            - E : inventaire et artisanat ; Échap : pause ; F11 : plein écran
+          files: target/release/aubelande.exe
+          fail_on_unmatched_files: true

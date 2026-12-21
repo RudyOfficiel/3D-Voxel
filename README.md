@@ -26,6 +26,18 @@ cargo --version
 git --version
 ```
 
+## Télécharger le jeu (Windows, sans Rust)
+
+Une version compilée est publiée dans les [Releases GitHub](https://github.com/RudyOfficiel/3D-Voxel/releases) :
+téléchargez `aubelande.exe` et lancez-le. Rust n'est pas nécessaire.
+
+Windows peut afficher un avertissement SmartScreen, car l'exécutable n'est pas signé : cliquez sur
+« Informations complémentaires », puis sur « Exécuter quand même ».
+
+La compilation Windows est automatique avec GitHub Actions (`.github/workflows/windows-release.yml`) :
+chaque envoi sur `main` lance les tests et la compilation ; chaque étiquette `v*` publiée crée une release
+avec l'exécutable.
+
 ## Lancer le jeu
 
 ```powershell
