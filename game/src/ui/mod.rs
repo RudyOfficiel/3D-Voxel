@@ -168,7 +168,7 @@ pub fn main_menu(
                             .color(GOLD),
                     );
                     ui.add_space(2.0);
-                    ui.label(RichText::new("AUBELANDE").size(56.0).strong().color(GOLD));
+                    ui.label(RichText::new("ASTRALITH").size(56.0).strong().color(GOLD));
                     ui.label(
                         RichText::new("Explorez, construisez et survivez dans les Terres de l'Aube.")
                             .size(14.5)

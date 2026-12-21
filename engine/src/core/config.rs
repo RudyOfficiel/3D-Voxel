@@ -21,7 +21,7 @@ pub struct WindowConfig {
 impl Default for WindowConfig {
     fn default() -> Self {
         Self {
-            title: "Aubelande".to_string(),
+            title: "Astralith".to_string(),
             width: 1280,
             height: 720,
         }

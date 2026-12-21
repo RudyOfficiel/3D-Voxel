@@ -9,7 +9,7 @@
       "problemMatcher": ["$rustc"]
     },
     {
-      "label": "Cargo : lancer Aubelande (release)",
+      "label": "Cargo : lancer Astralith (release)",
       "type": "shell",
       "command": "cargo run --release -p aube-game",
       "group": { "kind": "build", "isDefault": true },

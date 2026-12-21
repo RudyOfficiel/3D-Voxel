@@ -1,13 +1,13 @@
 [package]
 name = "aube-game"
-description = "Aubelande : jeu d'exploration, de survie et de construction sur Aube Engine."
+description = "Astralith : jeu d'exploration, de survie et de construction sur Aube Engine."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "aubelande"
+name = "astralith"
 path = "src/main.rs"
 
 [dependencies]

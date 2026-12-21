@@ -37,20 +37,20 @@ jobs:
       - name: Enregistrer l'exécutable en artefact
         uses: actions/upload-artifact@v4
         with:
-          name: aubelande-windows-x64
-          path: target/release/aubelande.exe
+          name: astralith-windows-x64
+          path: target/release/astralith.exe
           if-no-files-found: error
 
       - name: Publier la release GitHub
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: Aubelande ${{ github.ref_name }}
+          name: Astralith ${{ github.ref_name }}
           body: |
-            Version Windows 64 bits d'Aubelande (${{ github.ref_name }}).
+            Version Windows 64 bits d'Astralith (${{ github.ref_name }}).
 
             ## Téléchargement
-            Téléchargez `aubelande.exe` ci-dessous et lancez-le. Rust n'est pas nécessaire.
+            Téléchargez `astralith.exe` ci-dessous et lancez-le. Rust n'est pas nécessaire.
 
             ## Premier lancement
             Windows peut afficher un avertissement SmartScreen, car l'exécutable n'est pas signé.
@@ -66,5 +66,5 @@ jobs:
             - Clic gauche : casser un bloc ou attaquer (maintenir pour miner)
             - Clic droit : poser le bloc sélectionné ; touches 1 à 9 : barre rapide
             - E : inventaire et artisanat ; Échap : pause ; F11 : plein écran
-          files: target/release/aubelande.exe
+          files: target/release/astralith.exe
           fail_on_unmatched_files: true

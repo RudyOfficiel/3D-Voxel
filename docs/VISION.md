@@ -1,8 +1,8 @@
-# Vision — Aubelande
+# Vision — Astralith
 
 ## Le jeu
 
-**Aubelande** est un jeu d'aventure, de survie et de construction en monde ouvert voxel, jouable seul ou
+**Astralith** est un jeu d'aventure, de survie et de construction en monde ouvert voxel, jouable seul ou
 en coopération. Le joueur incarne un veilleur de l'aube : il explore une contrée sauvage, récolte des
 ressources, bâtit un refuge, fabrique des outils et repousse les créatures qui rôdent hors des clairières.
 

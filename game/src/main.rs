@@ -1,4 +1,4 @@
-//! Aubelande : jeu d'exploration, de survie et de construction sur Aube Engine.
+//! Astralith : jeu d'exploration, de survie et de construction sur Aube Engine.
 //!
 //! Lancement : `cargo run --release -p aube-game`.
 
@@ -21,10 +21,10 @@ use winit::event_loop::EventLoop;
 use crate::app::{GameApp, StartupOptions};
 
 const HELP: &str = "\
-Aubelande — jeu voxel sur Aube Engine
+Astralith — jeu voxel sur Aube Engine
 
 UTILISATION :
-    aubelande [OPTIONS]
+    astralith [OPTIONS]
 
 OPTIONS :
     --world <nom>        Démarre directement dans le monde <nom> (charge la sauvegarde
@@ -83,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "-V" | "--version" => {
-                println!("aubelande {}", env!("CARGO_PKG_VERSION"));
+                println!("astralith {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--world" => {

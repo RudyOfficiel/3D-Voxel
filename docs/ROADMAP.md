@@ -1,4 +1,4 @@
-# Feuille de route — Aube Engine & Aubelande
+# Feuille de route — Aube Engine & Astralith
 
 Chaque jalon est validé par une compilation, des tests et une session de jeu réelle avant de passer au
 suivant. Les fonctionnalités d'un jalon sont livrées ensemble, pas à moitié.

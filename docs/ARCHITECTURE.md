@@ -6,10 +6,10 @@ Le dépôt est un workspace Cargo à deux crates :
 
 - `engine/` (`aube-engine`) : bibliothèque générique de moteur voxel. Elle ne connaît ni les recettes,
   ni les créatures, ni les menus du jeu.
-- `game/` (`aube-game`, binaire `aubelande`) : le jeu, qui assemble les modules du moteur.
+- `game/` (`aube-game`, binaire `astralith`) : le jeu, qui assemble les modules du moteur.
 
 ```
-game (Aubelande)
+game (Astralith)
  ├─ ui (egui) ──────────────► engine::renderer::EguiHost
  ├─ player, inventory, crafting, gameplay
  │      │

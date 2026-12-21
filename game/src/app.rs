@@ -1,4 +1,4 @@
-//! Application Aubelande : fenêtre, boucle d'événements, session de jeu et rendu.
+//! Application Astralith : fenêtre, boucle d'événements, session de jeu et rendu.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -241,7 +241,7 @@ impl GameApp {
         self.input.clear();
         self.set_cursor_locked(true);
         if let Some(window) = &self.window {
-            window.set_title(&format!("Aubelande — {name}"));
+            window.set_title(&format!("Astralith — {name}"));
         }
     }
 
@@ -604,7 +604,7 @@ impl GameApp {
             Screen::MainMenu => {
                 if menu_action.start_new {
                     let seed = random_seed();
-                    let name = format!("Aubelande {seed}");
+                    let name = format!("Astralith {seed}");
                     self.start_new_game(name, seed);
                     scene_changed = true;
                 } else if let Some(dir) = menu_action.load_world {
@@ -869,7 +869,7 @@ fn random_seed() -> u64 {
 
 /// Monde décoratif du menu : petit îlot forestier fixe, entièrement chargé.
 fn build_menu_world() -> World {
-    let mut world = World::new("Aubelande", 2026, 3);
+    let mut world = World::new("Astralith", 2026, 3);
     let spawn = world.spawn_point();
     world.update_streaming(feet_center(spawn), usize::MAX);
     world

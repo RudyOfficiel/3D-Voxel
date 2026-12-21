@@ -1,13 +1,13 @@
-# Aube Engine & Aubelande
+# Aube Engine & Astralith
 
 **Aube Engine** est un moteur de jeu voxel modulaire écrit en Rust (wgpu + winit + glam), développé pour
-les mondes ouverts et les environnements destructibles. **Aubelande** est le premier jeu construit sur ce
+les mondes ouverts et les environnements destructibles. **Astralith** est le premier jeu construit sur ce
 moteur : un jeu d'exploration, de survie et de construction en 3D, jouable à la troisième personne.
 
 Le projet est un prototype jeune mais réel : monde procédural, chunks 16×16×16, caméra troisième personne,
 personnage animé, minage et construction de blocs, inventaire, artisanat, créatures et sauvegarde.
 
-> État : `v0.1.1` — prototype jouable. Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
+> État : `v0.1.2` — prototype jouable. Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
 
 ## Prérequis (Windows)
 
@@ -29,7 +29,7 @@ git --version
 ## Télécharger le jeu (Windows, sans Rust)
 
 Une version compilée est publiée dans les [Releases GitHub](https://github.com/RudyOfficiel/3D-Voxel/releases) :
-téléchargez `aubelande.exe` et lancez-le. Rust n'est pas nécessaire. L'exécutable Windows est compilé
+téléchargez `astralith.exe` et lancez-le. Rust n'est pas nécessaire. L'exécutable Windows est compilé
 sans fenêtre de console : le jeu s'ouvre directement, sans terminal noir.
 
 Windows peut afficher un avertissement SmartScreen, car l'exécutable n'est pas signé : cliquez sur
@@ -46,13 +46,13 @@ cargo run --release -p aube-game
 ```
 
 Le premier lancement compile les dépendances (plusieurs minutes). Les suivants sont immédiats.
-Le binaire produit se trouve dans `target\release\aubelande.exe`.
+Le binaire produit se trouve dans `target\release\astralith.exe`.
 
 Options de ligne de commande :
 
 ```powershell
-aubelande.exe --help
-aubelande.exe --world "Ma forêt" --seed 12345   # crée/charge un monde nommé avec une graine précise
+astralith.exe --help
+astralith.exe --world "Ma forêt" --seed 12345   # crée/charge un monde nommé avec une graine précise
 ```
 
 L'exécutable de release Windows est compilé sans console : `--help` et `--version` affichent leur texte dans
@@ -89,7 +89,7 @@ aube-engine/
 │       ├── camera/    caméra troisième personne (orbite, zoom, collisions)
 │       ├── physics/   collisions AABB voxel, gravité, raycast DDA
 │       └── save/      sauvegarde atomique, CRC32, sauvegarde de secours
-├── game/            Aubelande (binaire `aubelande`)
+├── game/            Astralith (binaire `astralith`)
 │   └── src/
 │       ├── player/      contrôleur, modèle voxel animé
 │       ├── inventory/   objets, piles, inventaire
@@ -120,7 +120,7 @@ Dernière exécution dans l'environnement de développement (conteneur Linux, sa
 | Commande | Résultat |
 | --- | --- |
 | `cargo test --workspace --features aube-engine/noop` | 80 tests moteur + 2 tests noop + 53 tests jeu : **135 réussis, 0 échec** |
-| `cargo build --release -p aube-game` | binaire `target/release/aubelande` produit (Linux) |
+| `cargo build --release -p aube-game` | binaire `target/release/astralith` produit (Linux) |
 | `cargo clippy --workspace --all-targets --features aube-engine/noop` | 0 erreur (avertissements de style déjà présents) |
 
 **Vérifié sous Xvfb avec rendu logiciel (Mesa lavapipe)** : ouverture de la fenêtre, menu principal,
