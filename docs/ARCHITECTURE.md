@@ -55,8 +55,10 @@ l'environnement de développement actuel. Il sera ajouté côté Windows/Linux a
   GPU par chunk, maillage dynamique pour les entités, renderer egui.
 - `mesh` : `Vertex { position, normal, uv, shade }`, `MeshData` (construction de boîtes transformées),
   `GpuMesh` et `DynamicMesh`.
+- `pipeline` : création des pipelines de la scène et du ciel, partagée entre le `Renderer` et le test
+  `engine/tests/noop_shaders.rs` (feature `noop` de wgpu : validation des shaders et des liaisons sans GPU).
 - `texture` : génération procédurale de l'atlas 128×128 (8×8 tuiles de 16 px) : blocs, personnage,
-  créatures, contour de sélection.
+  créatures, contour de sélection et icônes d'objets (bâton, hache, pioche, épée, laine, éclat).
 - `egui_host` : cycle egui (entrées winit → `RawInput` → `FullOutput` → tessellation), tamponné par le
   `Renderer`.
 - Shaders : `shaders/scene.wgsl` (éclairage directionnel + occlusion cuite + brouillard),
@@ -83,7 +85,7 @@ passe de rendu, puis `queue.submit` et `queue.present`.
 - Hauteur du monde : 4 chunks (64 blocs).
 
 ### `camera`
-- `Camera` (projection perspective, `perspective_rh` : profondeur 0..1 pour wgpu).
+- `Camera` (projection perspective, `glam::camera::rh::proj::directx::perspective` : profondeur 0..1 pour wgpu).
 - `ThirdPersonCamera` : lacet/tangage, zoom lissé, distance réduite par un rayon voxel entre l'ancre du
   joueur et la caméra (anti-collision), retour à la distance voulue en douceur.
 
@@ -110,7 +112,7 @@ passe de rendu, puis `queue.submit` et `queue.present`.
   les 9 premières forment la barre rapide.
 - `crafting` : recettes avec entrées multiples et drapeau « établi requis » ; fabrication atomique
   (vérifie les ingrédients et la place avant de consommer).
-- `player` : contrôleur (vitesse sol 4,6 m/s, course 6,8 m/s, saut 8,4 m/s, gravité 24 m/s²), barre de vie,
+- `player` : contrôleur (vitesse sol 4,6 m/s, course 6,9 m/s, saut 8,6 m/s, gravité 24 m/s²), barre de vie,
   modèle voxel animé (jambes, bras, tête, écharpe, inertie de rotation).
 - `gameplay` : `Creatures` (Sylvain paisible, Roncier hostile), IA à états (errance, fuite, poursuite,
   attaque), spawn autour du joueur, sauvegarde/chargement de partie.

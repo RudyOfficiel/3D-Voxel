@@ -89,10 +89,26 @@ aube-engine/
 
 ```powershell
 cargo test --workspace
+# Validation des shaders WGSL et des pipelines sans carte graphique (backend wgpu « noop ») :
+cargo test -p aube-engine --features noop
 ```
 
 Les tests couvrent la logique indépendante du GPU : chunks et maillage, génération, streaming, physique,
-raycast, caméra, inventaire, artisanat, sauvegarde. Le rendu réel nécessite une carte graphique et un écran.
+raycast, caméra, inventaire, artisanat, créatures, sauvegarde de partie. Le test `noop` valide en plus les
+shaders WGSL, les pipelines et les groupes de liaisons via le backend sans GPU de wgpu.
+
+### Vérifications réellement effectuées
+
+Dernière exécution dans l'environnement de développement (conteneur Linux, sans écran ni GPU) :
+
+| Commande | Résultat |
+| --- | --- |
+| `cargo test --workspace --features aube-engine/noop` | 66 tests moteur + 1 test noop + 30 tests jeu : **97 réussis, 0 échec** |
+| `cargo build --release -p aube-game` | binaire `target/release/aubelande` produit (Linux) |
+
+**Non vérifié à l'exécution** : l'ouverture réelle de la fenêtre, le rendu GPU, les ombres, la fluidité et
+les entrées clavier/souris n'ont pas pu être testés dans cet environnement sans affichage. Ils restent à
+valider sur le poste Windows (`cargo run --release -p aube-game`).
 
 ## Données locales
 
