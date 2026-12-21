@@ -70,8 +70,9 @@ pub struct FrameData<'a> {
     pub camera: CameraFrame,
     /// Maillage des entités (personnage, créatures, contour), réécrit chaque trame.
     pub entities: Option<&'a MeshData>,
-    /// Interface egui tessellée.
-    pub ui: Option<&'a UiFrame>,
+    /// Interface egui tessellée. `Renderer::render` applique puis vide ses deltas de textures
+    /// (egui refuse qu'un delta reste non appliqué).
+    pub ui: Option<&'a mut UiFrame>,
 }
 
 /// Renderer principal : possède le contexte GPU, les pipelines et les maillages des chunks.
@@ -247,30 +248,50 @@ impl Renderer {
     }
 
     /// Dessine une trame complète et la présente à l'écran.
-    pub fn render(&mut self, frame: &FrameData<'_>) -> Result<()> {
+    pub fn render(&mut self, frame: FrameData<'_>) -> Result<()> {
+        let FrameData {
+            camera,
+            entities,
+            ui: mut ui_frame,
+        } = frame;
+
+        // Applique les textures egui (polices, images) avant d'acquérir la surface : un delta
+        // ne doit jamais être perdu, même si la trame est sautée.
+        if let Some(ui) = ui_frame.as_deref_mut() {
+            for (id, deltas) in &ui.textures_delta.set {
+                for delta in deltas {
+                    self.ui_renderer
+                        .update_texture(&self.gpu.device, &self.gpu.queue, *id, delta);
+                }
+            }
+        }
+
         let surface_texture = match self.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.finish_ui_textures(ui_frame.as_deref_mut());
                 self.gpu.reconfigure();
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                self.finish_ui_textures(ui_frame.as_deref_mut());
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => {
+                self.finish_ui_textures(ui_frame.as_deref_mut());
                 return Err(EngineError::Render("texture de surface invalide".into()));
             }
         };
 
         // Uniformes de caméra.
-        let uniform = frame.camera.to_uniform();
+        let uniform = camera.to_uniform();
         self.gpu
             .queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
 
         // Maillage des entités (vide si absent).
-        if let Some(entities) = frame.entities {
+        if let Some(entities) = entities {
             self.entity_mesh
                 .upload(&self.gpu.device, &self.gpu.queue, entities);
         } else {
@@ -288,13 +309,7 @@ impl Renderer {
             });
 
         let mut extra_buffers = Vec::new();
-        if let Some(ui) = frame.ui {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas {
-                    self.ui_renderer
-                        .update_texture(&self.gpu.device, &self.gpu.queue, *id, delta);
-                }
-            }
+        if let Some(ui) = ui_frame.as_deref_mut() {
             extra_buffers = self.ui_renderer.update_buffers(
                 &self.gpu.device,
                 &self.gpu.queue,
@@ -359,7 +374,7 @@ impl Renderer {
             }
 
             // 4. Interface egui.
-            if let Some(ui) = frame.ui {
+            if let Some(ui) = ui_frame.as_deref_mut() {
                 let mut ui_pass = pass.forget_lifetime();
                 self.ui_renderer
                     .render(&mut ui_pass, &ui.paint_jobs, &ui.screen);
@@ -372,12 +387,18 @@ impl Renderer {
             .submit(extra_buffers.into_iter().chain(std::iter::once(command_buffer)));
         self.gpu.queue.present(surface_texture);
 
-        if let Some(ui) = frame.ui {
+        self.finish_ui_textures(ui_frame.as_deref_mut());
+        Ok(())
+    }
+
+    /// Libère les textures egui obsolètes et vide les deltas de la trame.
+    fn finish_ui_textures(&mut self, ui: Option<&mut UiFrame>) {
+        if let Some(ui) = ui {
             for id in &ui.textures_delta.free {
                 self.ui_renderer.free_texture(id);
             }
+            ui.textures_delta.clear();
         }
-        Ok(())
     }
 }
 
