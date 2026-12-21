@@ -266,6 +266,22 @@ impl Inventory {
         }
     }
 
+    /// Renvoie un inventaire valide : 36 cases au plus, piles dans les limites de l'objet
+    /// (outils non empilés, ressources ≤ 64), cases vides ou quantités nulles ignorées.
+    ///
+    /// Sert à valider un inventaire relu depuis une sauvegarde altérée.
+    pub fn sanitized(&self) -> Self {
+        let mut clean = Self::new();
+        for stack in self.slots.iter().take(INVENTORY_SIZE).flatten() {
+            if stack.count == 0 {
+                continue;
+            }
+            let count = stack.count.min(stack.item.max_stack());
+            let _ = clean.add_item(stack.item, count);
+        }
+        clean
+    }
+
     /// Vide entièrement l'inventaire et renvoie toutes les piles retirées, dans l'ordre des cases.
     pub fn take_all(&mut self) -> Vec<ItemStack> {
         let mut stacks = Vec::new();
@@ -290,6 +306,28 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitized_clamps_counts_truncates_extra_slots_and_ignores_zero_stacks() {
+        let mut raw = Inventory::new();
+        raw.set_slot(0, Some(ItemStack::new(ItemId::Dirt, 500)));
+        raw.set_slot(1, Some(ItemStack::new(ItemId::StoneSword, 7)));
+        raw.set_slot(2, Some(ItemStack::new(ItemId::Stone, 0)));
+        raw.set_slot(3, Some(ItemStack::new(ItemId::Planks, 10)));
+        raw.set_slot(4, Some(ItemStack::new(ItemId::Planks, 60)));
+        // Cases en trop (au-delà de 36) : ignorées.
+        raw.slots = raw.slots.into_iter().chain((0..5).map(|_| Some(ItemStack::new(ItemId::Log, 64)))).collect();
+        assert!(raw.slots().len() > INVENTORY_SIZE);
+
+        let clean = raw.sanitized();
+        assert_eq!(clean.slots().len(), INVENTORY_SIZE);
+        assert_eq!(clean.count_item(ItemId::Dirt), MAX_STACK, "pile bornée à 64");
+        assert_eq!(clean.count_item(ItemId::StoneSword), 1, "un outil ne s'empile pas");
+        assert_eq!(clean.count_item(ItemId::Stone), 0, "quantité nulle ignorée");
+        assert_eq!(clean.count_item(ItemId::Planks), 70, "piles fusionnées dans les limites");
+        assert_eq!(clean.count_item(ItemId::Log), 0, "cases au-delà de 36 ignorées");
+        assert!(clean.slot(0).is_some());
+    }
 
     #[test]
     fn take_all_empties_the_inventory_and_returns_every_stack() {

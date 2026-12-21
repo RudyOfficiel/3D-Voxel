@@ -45,6 +45,9 @@ const REACH_BLOCKS: f32 = 6.0;
 const REACH_CREATURES: f32 = 4.0;
 /// Durée d'affichage d'une notification.
 const TOAST_DURATION: f32 = 3.2;
+/// Chunks générés et maillages envoyés au GPU par trame pendant le chargement initial.
+const LOAD_CHUNKS_PER_FRAME: usize = 3;
+const LOAD_MESHES_PER_FRAME: usize = 3;
 
 const HOTBAR_KEYS: [KeyCode; HOTBAR_SIZE] = [
     KeyCode::Digit1,
@@ -98,6 +101,8 @@ struct Session {
     save_status: Option<(String, f32)>,
     autosave_timer: f32,
     last_pose: Option<CameraPose>,
+    /// Vrai pendant le chargement initial progressif des chunks autour du joueur.
+    loading: bool,
 }
 
 impl Session {
@@ -119,12 +124,13 @@ impl Session {
             save_status: None,
             autosave_timer: 0.0,
             last_pose: None,
+            loading: true,
         }
     }
 
     /// Vrai si la simulation et les commandes de jeu sont actives.
     fn input_locked(&self) -> bool {
-        !self.paused && !self.inventory_open && !self.player.is_dead()
+        !self.paused && !self.inventory_open && !self.player.is_dead() && !self.loading
     }
 
     fn set_toast(&mut self, text: impl Into<String>) {
@@ -193,11 +199,22 @@ impl GameApp {
         match load_game(&self.saves, dir_name, radius) {
             Ok(loaded) => {
                 let spawn = loaded.world.spawn_point();
+                let seed = loaded.world.seed();
                 let player = match loaded.player {
-                    Some(save) => Player::from_save(save),
+                    Some(save) => {
+                        let mut player = Player::from_save(save);
+                        // Point de réapparition invalide (non fini) : repli sur le spawn du monde.
+                        if player.spawn == Vec3::ZERO {
+                            player.spawn = spawn;
+                        }
+                        player
+                    }
                     None => Player::new(spawn),
                 };
                 let mut session = Session::new(Some(loaded.dir_name), loaded.world, player);
+                if !loaded.creatures.is_empty() {
+                    session.creatures = Creatures::from_save(seed, &loaded.creatures);
+                }
                 session.set_toast("Partie chargée");
                 self.begin_session(session);
             }
@@ -208,24 +225,15 @@ impl GameApp {
         }
     }
 
-    /// Active une session : charge les chunks autour du joueur, construit les maillages et capture la souris.
+    /// Active une session : vide les maillages et capture la souris. Le chargement des chunks
+    /// autour du joueur se fait progressivement, trame par trame, pendant l'écran de chargement.
     fn begin_session(&mut self, mut session: Session) {
         self.menu_world = None;
         self.menu_message = None;
-        {
-            let renderer = self.renderer.as_mut().expect("renderer");
+        if let Some(renderer) = self.renderer.as_mut() {
             renderer.clear_chunks();
-            let center = feet_center(session.player.position);
-            let _ = session.world.update_streaming(center, usize::MAX);
-            // Si la position sauvegardée est bloquée dans le décor, repli sur le point de spawn.
-            if physics::collides(&session.player.aabb(), &|x, y, z| {
-                session.world.is_solid(x, y, z)
-            }) {
-                session.player.position = session.world.spawn_point();
-                session.player.velocity = Vec3::ZERO;
-            }
-            upload_dirty_meshes(renderer, &mut session.world);
         }
+        session.loading = true;
         refresh_workbench(&mut session);
         let name = session.world.name().to_string();
         self.session = Some(session);
@@ -254,11 +262,9 @@ impl GameApp {
         self.input.clear();
     }
 
-    /// Sauvegarde la partie en cours si elle existe (fermeture de l'application).
+    /// Sauvegarde la partie en cours une seule fois à la sortie (fermeture de l'application).
     fn save_on_exit(&mut self) {
-        if let Some(session) = self.session.as_mut() {
-            save_session(session, &self.saves);
-        }
+        exit_save(&mut self.session, &self.saves);
     }
 
     fn set_cursor_locked(&mut self, locked: bool) {
@@ -375,13 +381,21 @@ impl GameApp {
                     session.save_status = None;
                 }
             }
-            session.autosave_timer += dt;
-            if session.autosave_timer >= AUTOSAVE_INTERVAL {
-                session.autosave_timer = 0.0;
-                save_session(session, &self.saves);
+            if !session.loading {
+                session.autosave_timer += dt;
+                if session.autosave_timer >= AUTOSAVE_INTERVAL {
+                    session.autosave_timer = 0.0;
+                    save_session(session, &self.saves);
+                }
             }
 
-            if session.input_locked() {
+            if session.loading {
+                // Chargement initial progressif : quelques chunks et maillages par trame.
+                loading_step(session, self.renderer.as_mut().expect("renderer"));
+                let anchor = session.player.eye_anchor();
+                let pose = session.camera.update(0.0, anchor, &session.world);
+                session.last_pose = Some(pose);
+            } else if session.input_locked() {
                 if self.cursor_locked {
                     let delta = self.input.mouse_delta();
                     session
@@ -551,14 +565,16 @@ impl GameApp {
                             fps,
                             position: [fx, fy, fz],
                             near_workbench: session.near_workbench,
-                            locked,
+                            locked: locked && !session.loading,
                             mining_progress: session.mining.as_ref().map(|m| m.progress),
                             toast: session.toast.as_ref().map(|(text, _)| text.as_str()),
                             target_name,
                             message: session.save_status.as_ref().map(|(text, _)| text.as_str()),
                         };
                         ui::hud(ctx, atlas_ui, &session.player, &info);
-                        if session.player.is_dead() {
+                        if session.loading {
+                            ui::loading_notice(ctx);
+                        } else if session.player.is_dead() {
                             death_action = ui::death_screen(ctx, session.drops.len());
                         } else if session.paused {
                             let status = session.save_status.as_ref().map(|(text, _)| text.as_str());
@@ -596,7 +612,9 @@ impl GameApp {
                     scene_changed = self.session.is_some();
                 } else if menu_action.quit {
                     self.save_on_exit();
-                    ui_frame.textures_delta.clear();
+                    if let Some(renderer) = self.renderer.as_mut() {
+                        renderer.apply_ui_textures(&mut ui_frame);
+                    }
                     event_loop.exit();
                     self.input.end_frame();
                     return;
@@ -619,10 +637,13 @@ impl GameApp {
                     if pause_action.save {
                         save_session(session, &self.saves);
                     }
-                    if pause_action.quit_to_menu || pause_action.quit_game {
+                    if pause_action.quit_to_menu {
                         save_session(session, &self.saves);
-                        to_menu = pause_action.quit_to_menu;
-                        exit_after = pause_action.quit_game;
+                        to_menu = true;
+                    }
+                    if pause_action.quit_game {
+                        // La sauvegarde unique est faite par `save_on_exit` juste avant la sortie.
+                        exit_after = true;
                     }
                     if let Some(index) = inventory_action.craft {
                         if let Some(recipe) = RECIPES.get(index) {
@@ -650,7 +671,12 @@ impl GameApp {
                     scene_changed = true;
                 }
                 if exit_after {
-                    ui_frame.textures_delta.clear();
+                    // Sauvegarde unique à la sortie ; la session est retirée pour que `exiting`
+                    // ne réécrive pas une seconde fois (ce qui annulerait la copie .bak).
+                    self.save_on_exit();
+                    if let Some(renderer) = self.renderer.as_mut() {
+                        renderer.apply_ui_textures(&mut ui_frame);
+                    }
                     event_loop.exit();
                     self.input.end_frame();
                     return;
@@ -663,7 +689,9 @@ impl GameApp {
         }
 
         if scene_changed {
-            ui_frame.textures_delta.clear();
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.apply_ui_textures(&mut ui_frame);
+            }
             window.request_redraw();
             self.input.end_frame();
             return;
@@ -865,7 +893,17 @@ fn menu_camera(world: Option<&World>, elapsed: f32) -> (Vec3, Vec3) {
 
 /// Envoie au renderer tous les maillages de chunks marqués comme modifiés.
 fn upload_dirty_meshes(renderer: &mut Renderer, world: &mut World) -> usize {
-    let dirty = world.take_dirty_meshes();
+    upload_dirty_meshes_limited(renderer, world, usize::MAX)
+}
+
+/// Envoie au renderer au plus `max_chunks` maillages de chunks marqués comme modifiés.
+/// Les chunks restants attendent la trame suivante.
+fn upload_dirty_meshes_limited(
+    renderer: &mut Renderer,
+    world: &mut World,
+    max_chunks: usize,
+) -> usize {
+    let dirty = world.take_dirty_meshes_limited(max_chunks);
     let count = dirty.len();
     for pos in dirty {
         if let Some(chunk) = world.chunk(pos) {
@@ -876,9 +914,38 @@ fn upload_dirty_meshes(renderer: &mut Renderer, world: &mut World) -> usize {
     count
 }
 
+/// Avance d'un pas le chargement initial : quelques chunks générés et quelques maillages envoyés
+/// au GPU par trame. Quand la file est vide, vérifie la position du joueur et termine le chargement.
+fn loading_step(session: &mut Session, renderer: &mut Renderer) {
+    let center = feet_center(session.player.position);
+    let streamed = session.world.update_streaming(center, LOAD_CHUNKS_PER_FRAME);
+    for pos in streamed.unloaded {
+        renderer.remove_chunk(pos);
+    }
+    upload_dirty_meshes_limited(renderer, &mut session.world, LOAD_MESHES_PER_FRAME);
+    if session.world.is_streaming_idle() && !session.world.has_pending_meshes() {
+        let spawn = session.world.spawn_point();
+        // Si la position sauvegardée est bloquée dans le décor, repli sur le point de spawn.
+        if physics::collides(&session.player.aabb(), &|x, y, z| {
+            session.world.is_solid(x, y, z)
+        }) {
+            session.player.position = spawn;
+            session.player.velocity = Vec3::ZERO;
+        }
+        refresh_workbench(session);
+        session.loading = false;
+    }
+}
+
 /// Sauvegarde la session et met à jour le message affiché.
 fn save_session(session: &mut Session, saves: &SaveManager) {
-    match save_game(saves, &session.world, &session.player, session.dir_name.as_deref()) {
+    match save_game(
+        saves,
+        &session.world,
+        &session.player,
+        &session.creatures,
+        session.dir_name.as_deref(),
+    ) {
         Ok(dir) => {
             log::info!("partie sauvegardée dans « {dir} »");
             session.dir_name = Some(dir);
@@ -888,6 +955,15 @@ fn save_session(session: &mut Session, saves: &SaveManager) {
             log::error!("échec de sauvegarde : {err}");
             session.save_status = Some((format!("Échec de sauvegarde : {err}"), 5.0));
         }
+    }
+}
+
+/// Sauvegarde la session en cours une seule fois à la sortie, puis la retire : un second appel
+/// (par exemple `exiting` après `CloseRequested` ou « Quitter ») n'écrit rien et ne remplace pas
+/// la copie `.bak` par une copie identique au fichier principal.
+fn exit_save(session: &mut Option<Session>, saves: &SaveManager) {
+    if let Some(mut current) = session.take() {
+        save_session(&mut current, saves);
     }
 }
 
@@ -1143,8 +1219,62 @@ mod tests {
         world.update_streaming(center, usize::MAX);
         let player = Player::new(world.spawn_point());
         let mut session = Session::new(None, world, player);
+        session.loading = false;
         refresh_workbench(&mut session);
         session
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let unique = format!(
+                "aube-app-{tag}-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            );
+            let path = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn session_starts_loading_and_ignores_gameplay_input_until_ready() {
+        let world = World::new("test", 2026, 2);
+        let player = Player::new(world.spawn_point());
+        let mut session = Session::new(None, world, player);
+        assert!(session.loading);
+        assert!(!session.input_locked(), "pas de commandes pendant le chargement");
+        session.loading = false;
+        assert!(session.input_locked());
+    }
+
+    #[test]
+    fn exit_save_saves_once_and_keeps_the_backup_intact() {
+        let temp = TempDir::new("exit");
+        let saves = SaveManager::new(&temp.0);
+        let session = test_session();
+        let mut slot = Some(session);
+        exit_save(&mut slot, &saves);
+        assert!(slot.is_none(), "la session est retirée après la sauvegarde de sortie");
+        let worlds = saves.list_worlds();
+        assert_eq!(worlds.len(), 1);
+        let dir = saves.world_dir(&worlds[0].dir_name);
+        assert!(dir.join("blocks.bin").exists());
+        assert!(!dir.join("blocks.bin.bak").exists());
+        // Second appel (exiting après CloseRequested) : rien n'est réécrit, pas de .bak identique.
+        exit_save(&mut slot, &saves);
+        assert!(
+            !dir.join("blocks.bin.bak").exists(),
+            "une seule sauvegarde à la sortie"
+        );
     }
 
     #[test]

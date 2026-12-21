@@ -1,6 +1,7 @@
 //! Rendu 3D wgpu : ciel, scène voxel éclairée, entités et interface egui.
 
 pub mod egui_host;
+mod frustum;
 pub mod gpu;
 pub mod mesh;
 pub mod pipeline;
@@ -15,7 +16,8 @@ use winit::window::Window;
 
 use crate::core::{EngineError, Result};
 use crate::voxel::block::tile;
-use crate::voxel::chunk::ChunkPos;
+use crate::voxel::chunk::{CHUNK_SIZE, ChunkPos};
+use frustum::Frustum;
 use gpu::GpuContext;
 use mesh::{DynamicMesh, GpuMesh, MeshData};
 use texture::{GpuTexture, generate_atlas};
@@ -259,6 +261,19 @@ impl Renderer {
         self.chunk_meshes.len()
     }
 
+    /// Applique les deltas de textures egui (ajouts, mises à jour et libérations) puis les vide.
+    ///
+    /// À appeler quand la trame d'interface ne sera pas dessinée (changement d'écran, sortie) :
+    /// egui refuse qu'un delta reste non appliqué.
+    pub fn apply_ui_textures(&mut self, ui: &mut UiFrame) {
+        apply_textures_delta(
+            &mut self.ui_renderer,
+            &self.gpu.device,
+            &self.gpu.queue,
+            &mut ui.textures_delta,
+        );
+    }
+
     /// Dessine une trame complète et la présente à l'écran.
     pub fn render(&mut self, frame: FrameData<'_>) -> Result<()> {
         let FrameData {
@@ -365,11 +380,17 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
 
-            // 2. Scène voxel.
+            // 2. Scène voxel : seuls les chunks dans le champ de la caméra sont dessinés.
             pass.set_pipeline(&self.scene_pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
-            for mesh in self.chunk_meshes.values() {
+            let frustum = Frustum::from_view_projection(camera.view_proj);
+            let chunk_extent = Vec3::splat(CHUNK_SIZE as f32);
+            for (pos, mesh) in &self.chunk_meshes {
+                let min = pos.origin().as_vec3();
+                if !frustum.intersects_aabb(min, min + chunk_extent) {
+                    continue;
+                }
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
@@ -412,6 +433,26 @@ impl Renderer {
             ui.textures_delta.clear();
         }
     }
+}
+
+/// Applique tous les deltas de textures egui (ajouts, mises à jour et libérations) et vide la liste.
+///
+/// Utilisé par [`Renderer::apply_ui_textures`] et par les tests `noop`.
+pub fn apply_textures_delta(
+    renderer: &mut egui_wgpu::Renderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    delta: &mut egui::TexturesDelta,
+) {
+    for (id, deltas) in &delta.set {
+        for texture in deltas {
+            renderer.update_texture(device, queue, *id, texture);
+        }
+    }
+    for id in &delta.free {
+        renderer.free_texture(id);
+    }
+    delta.clear();
 }
 
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {

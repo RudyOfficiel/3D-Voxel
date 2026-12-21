@@ -1,11 +1,24 @@
-//! Liaison entre le monde, le joueur et le gestionnaire de sauvegardes du moteur.
+//! Liaison entre le monde, le joueur, les créatures et le gestionnaire de sauvegardes du moteur.
 
 use glam::IVec3;
+use serde::{Deserialize, Serialize};
 
 use aube_engine::save::{SaveError, SaveManager};
 use aube_engine::world::World;
 
+use crate::gameplay::creature::{CreatureSave, Creatures};
 use crate::player::{Player, PlayerSave};
+
+/// Contenu de `player.json` : état du joueur et créatures du monde.
+///
+/// Les anciennes sauvegardes (v0.1.1) contiennent directement un `PlayerSave` sans enveloppe :
+/// [`load_game`] accepte encore ce format.
+#[derive(Debug, Serialize, Deserialize)]
+struct GameSave {
+    player: PlayerSave,
+    #[serde(default)]
+    creatures: Vec<CreatureSave>,
+}
 
 /// Partie chargée depuis le disque.
 pub struct LoadedGame {
@@ -13,9 +26,11 @@ pub struct LoadedGame {
     pub world: World,
     /// État du joueur, ou `None` si `player.json` est absent ou illisible (nouveau joueur).
     pub player: Option<PlayerSave>,
+    /// Créatures sauvegardées (vide pour les anciennes sauvegardes ou un fichier illisible).
+    pub creatures: Vec<CreatureSave>,
 }
 
-/// Sauvegarde le monde (blocs modifiés) et le joueur. Renvoie le nom du dossier de sauvegarde.
+/// Sauvegarde le monde (blocs modifiés), le joueur et les créatures. Renvoie le nom du dossier.
 ///
 /// Si `dir_name` est fourni, la sauvegarde existante est mise à jour (l'ancienne version des blocs
 /// reste dans `blocks.bin.bak`) ; sinon un nouveau dossier est créé.
@@ -23,15 +38,20 @@ pub fn save_game(
     saves: &SaveManager,
     world: &World,
     player: &Player,
+    creatures: &Creatures,
     dir_name: Option<&str>,
 ) -> Result<String, SaveError> {
     let blocks = world.modification_list();
-    let player_json = serde_json::to_vec_pretty(&player.to_save())
+    let game = GameSave {
+        player: player.to_save(),
+        creatures: creatures.to_save(),
+    };
+    let player_json = serde_json::to_vec_pretty(&game)
         .map_err(|err| SaveError::Corrupted(format!("player.json : {err}")))?;
     saves.save_world(world.name(), world.seed(), &blocks, &player_json, dir_name)
 }
 
-/// Charge une partie : monde restauré (sans chunk chargé) et état du joueur.
+/// Charge une partie : monde restauré (sans chunk chargé), état du joueur et créatures.
 pub fn load_game(saves: &SaveManager, dir_name: &str, chunk_radius: i32) -> Result<LoadedGame, SaveError> {
     let (header, blocks, player_bytes) = saves.load_world(dir_name)?;
     let modifications = blocks
@@ -39,11 +59,26 @@ pub fn load_game(saves: &SaveManager, dir_name: &str, chunk_radius: i32) -> Resu
         .map(|(x, y, z, id)| (IVec3::new(x, y, z), id))
         .collect::<Vec<_>>();
     let world = World::restore(header.name, header.seed, chunk_radius, modifications);
-    let player = serde_json::from_slice::<PlayerSave>(&player_bytes).ok();
+    let (player, creatures) = if let Ok(game) = serde_json::from_slice::<GameSave>(&player_bytes) {
+        (Some(game.player), game.creatures)
+    } else if let Ok(player) = serde_json::from_slice::<PlayerSave>(&player_bytes) {
+        // Ancienne sauvegarde (v0.1.1) : player.json ne contient que le joueur.
+        (Some(player), Vec::new())
+    } else if player_bytes == b"{}" {
+        // player.json absent : load_world l'a déjà signalé dans le journal.
+        (None, Vec::new())
+    } else {
+        // Fichier illisible : on le signale au lieu de repartir silencieusement au spawn.
+        log::warn!(
+            "player.json illisible dans « {dir_name} » : état du joueur par défaut (inventaire et position perdus)"
+        );
+        (None, Vec::new())
+    };
     Ok(LoadedGame {
         dir_name: dir_name.to_string(),
         world,
         player,
+        creatures,
     })
 }
 
@@ -56,6 +91,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use crate::gameplay::creature::CreatureKind;
     use crate::inventory::ItemId;
 
     struct TempDir(PathBuf);
@@ -102,13 +138,15 @@ mod tests {
         player.inventory.add_item(ItemId::Stone, 14);
         player.inventory.add_item(ItemId::StonePickaxe, 1);
 
-        let dir_name = save_game(&saves, &world, &player, None).unwrap();
+        let creatures = Creatures::new(world.seed());
+        let dir_name = save_game(&saves, &world, &player, &creatures, None).unwrap();
         assert_eq!(dir_name, "ma-clairiere");
 
         let loaded = load_game(&saves, &dir_name, 2).unwrap();
         assert_eq!(loaded.world.name(), "Ma clairière");
         assert_eq!(loaded.world.seed(), 2026);
         assert_eq!(loaded.world.modifications().len(), 2);
+        assert!(loaded.creatures.is_empty());
 
         // Une fois les chunks chargés, les modifications sont bien appliquées.
         let mut restored_world = loaded.world;
@@ -130,6 +168,26 @@ mod tests {
     }
 
     #[test]
+    fn save_and_load_restore_creatures() {
+        let temp = TempDir::new("creatures");
+        let saves = SaveManager::new(&temp.0);
+        let world = World::new("Monde", 99, 1);
+        let player = Player::new(world.spawn_point());
+        let mut creatures = Creatures::new(world.seed());
+        creatures.spawn_at(CreatureKind::Roncier, Vec3::new(4.5, 30.0, 6.5));
+        creatures.spawn_at(CreatureKind::Sylvain, Vec3::new(12.5, 31.0, 2.5));
+
+        let dir = save_game(&saves, &world, &player, &creatures, None).unwrap();
+        let loaded = load_game(&saves, &dir, 1).unwrap();
+        assert!(loaded.player.is_some());
+        assert_eq!(loaded.creatures, creatures.to_save());
+        let restored = Creatures::from_save(loaded.world.seed(), &loaded.creatures);
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored.count(CreatureKind::Roncier), 1);
+        assert_eq!(restored.count(CreatureKind::Sylvain), 1);
+    }
+
+    #[test]
     fn saving_again_updates_same_world_without_duplicating() {
         let temp = TempDir::new("update");
         let saves = SaveManager::new(&temp.0);
@@ -138,10 +196,11 @@ mod tests {
         let center = IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32);
         world.update_streaming(center, usize::MAX);
         let player = Player::new(spawn);
+        let creatures = Creatures::new(world.seed());
 
-        let dir = save_game(&saves, &world, &player, None).unwrap();
+        let dir = save_game(&saves, &world, &player, &creatures, None).unwrap();
         world.set_block(spawn.x as i32, spawn.y as i32 - 1, spawn.z as i32, Block::Air.id());
-        let dir2 = save_game(&saves, &world, &player, Some(&dir)).unwrap();
+        let dir2 = save_game(&saves, &world, &player, &creatures, Some(&dir)).unwrap();
         assert_eq!(dir, dir2);
         assert_eq!(saves.list_worlds().len(), 1);
         let loaded = load_game(&saves, &dir, 1).unwrap();
@@ -154,9 +213,41 @@ mod tests {
         let saves = SaveManager::new(&temp.0);
         let world = World::new("Monde", 5, 1);
         let player = Player::new(world.spawn_point());
-        let dir = save_game(&saves, &world, &player, None).unwrap();
+        let dir = save_game(&saves, &world, &player, &Creatures::new(world.seed()), None).unwrap();
         fs::remove_file(saves.world_dir(&dir).join("player.json")).unwrap();
         let loaded = load_game(&saves, &dir, 1).unwrap();
         assert!(loaded.player.is_none());
+        assert!(loaded.creatures.is_empty());
+    }
+
+    #[test]
+    fn corrupted_player_json_falls_back_to_new_player_without_panicking() {
+        let temp = TempDir::new("badplayer");
+        let saves = SaveManager::new(&temp.0);
+        let world = World::new("Monde", 5, 1);
+        let player = Player::new(world.spawn_point());
+        let dir = save_game(&saves, &world, &player, &Creatures::new(world.seed()), None).unwrap();
+        fs::write(saves.world_dir(&dir).join("player.json"), b"{ pas du json").unwrap();
+        let loaded = load_game(&saves, &dir, 1).unwrap();
+        assert!(loaded.player.is_none());
+        assert!(loaded.creatures.is_empty());
+        assert_eq!(loaded.world.seed(), 5);
+    }
+
+    #[test]
+    fn legacy_player_json_without_creatures_is_still_loaded() {
+        let temp = TempDir::new("legacy");
+        let saves = SaveManager::new(&temp.0);
+        let world = World::new("Monde", 5, 1);
+        let mut player = Player::new(world.spawn_point());
+        player.inventory.add_item(ItemId::Log, 7);
+        let dir = save_game(&saves, &world, &player, &Creatures::new(world.seed()), None).unwrap();
+        // Format v0.1.1 : player.json contient directement le PlayerSave, sans enveloppe.
+        let legacy = serde_json::to_vec_pretty(&player.to_save()).unwrap();
+        fs::write(saves.world_dir(&dir).join("player.json"), legacy).unwrap();
+        let loaded = load_game(&saves, &dir, 1).unwrap();
+        let restored = Player::from_save(loaded.player.expect("joueur relu"));
+        assert_eq!(restored.inventory.count_item(ItemId::Log), 7);
+        assert!(loaded.creatures.is_empty());
     }
 }

@@ -1,10 +1,12 @@
 //! Créatures originales : le Sylvain (paisible, fuit) et le Roncier (hostile, poursuit et attaque).
 
 use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
 
 use aube_engine::core::rng::Rng;
 use aube_engine::physics::{self, Aabb};
 use aube_engine::voxel::block::Block;
+use aube_engine::voxel::chunk::ChunkPos;
 use aube_engine::world::{WORLD_HEIGHT, World};
 
 use crate::inventory::ItemId;
@@ -13,7 +15,8 @@ const GRAVITY: f32 = 24.0;
 const TERMINAL_SPEED: f32 = 48.0;
 
 /// Espèces de créatures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CreatureKind {
     /// Herbivore craintif des clairières : s'éloigne des joueurs trop pressants.
     Sylvain,
@@ -105,6 +108,16 @@ impl CreatureKind {
 pub struct AttackEvent {
     pub damage: f32,
     pub from: Vec3,
+}
+
+/// État sauvegardé d'une créature (dans `player.json`, avec le joueur).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatureSave {
+    pub id: u32,
+    pub kind: CreatureKind,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub health: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,11 +226,18 @@ impl Creature {
         let to_player = Vec3::new(player_pos.x - self.position.x, 0.0, player_pos.z - self.position.z);
         let distance = to_player.length();
         let dir_to_player = to_player.normalize_or_zero();
+        // Ligne de vue : des yeux de la créature vers la poitrine du joueur.
+        let eye = self.position + Vec3::new(0.0, self.kind.height() * 0.8, 0.0);
+        let target = player_pos + Vec3::new(0.0, 1.0, 0.0);
 
         // Transitions d'état.
         match self.kind {
             CreatureKind::Roncier => {
-                if player_alive && distance <= self.kind.sight_range() {
+                // Le Roncier ne repère le joueur que s'il le voit (aucun mur entre eux).
+                let sees_player = player_alive
+                    && distance <= self.kind.sight_range()
+                    && has_line_of_sight(world, eye, target);
+                if sees_player {
                     self.state = AiState::Chase;
                 } else if self.state == AiState::Chase {
                     self.state = AiState::Wander;
@@ -268,7 +288,12 @@ impl Creature {
             AiState::Chase => {
                 desired = dir_to_player;
                 speed = self.kind.run_speed();
-                if player_alive && distance <= self.kind.attack_range() {
+                // Frappe uniquement à portée, à la même altitude et avec une ligne de vue dégagée.
+                let can_reach = player_alive
+                    && distance <= self.kind.attack_range()
+                    && (player_pos.y - self.position.y).abs() <= 1.6
+                    && has_line_of_sight(world, eye, target);
+                if can_reach {
                     if self.attack_cooldown <= 0.0 {
                         self.attack_cooldown = 1.25;
                         attack = Some(AttackEvent {
@@ -374,6 +399,46 @@ impl Creatures {
         self.list.iter().filter(|creature| creature.kind == kind).count()
     }
 
+    /// Photographie des créatures vivantes pour la sauvegarde.
+    pub fn to_save(&self) -> Vec<CreatureSave> {
+        self.list
+            .iter()
+            .map(|creature| CreatureSave {
+                id: creature.id,
+                kind: creature.kind,
+                position: creature.position.to_array(),
+                yaw: creature.yaw,
+                health: creature.health,
+            })
+            .collect()
+    }
+
+    /// Restaure les créatures sauvegardées. Les entrées invalides (position non finie, santé
+    /// nulle ou négative) sont ignorées ; la santé est bornée au maximum de l'espèce.
+    pub fn from_save(seed: u64, saved: &[CreatureSave]) -> Self {
+        let mut creatures = Self::new(seed);
+        for save in saved {
+            if !save.position.iter().all(|value| value.is_finite())
+                || !save.health.is_finite()
+                || save.health <= 0.0
+            {
+                continue;
+            }
+            let id = save.id.max(1);
+            let mut creature = Creature::new(
+                id,
+                save.kind,
+                Vec3::from_array(save.position),
+                &mut creatures.rng,
+            );
+            creature.yaw = if save.yaw.is_finite() { save.yaw } else { 0.0 };
+            creature.health = save.health.clamp(0.0, save.kind.max_health());
+            creatures.next_id = creatures.next_id.max(id + 1);
+            creatures.list.push(creature);
+        }
+        creatures
+    }
+
     /// Met à jour toutes les créatures, gère les apparitions et renvoie les attaques à appliquer.
     pub fn update(
         &mut self,
@@ -392,11 +457,21 @@ impl Creatures {
             }
         }
 
-        // Retire les créatures mortes, tombées hors du monde ou trop lointaines.
+        // Retire les créatures mortes, tombées hors du monde, trop lointaines ou sorties des
+        // colonnes chargées (sans chunks, elles tomberaient dans le vide).
         self.list.retain(|creature| {
-            !creature.is_dead()
-                && creature.position.y > -12.0
-                && creature.horizontal_distance_to(player_pos) < 72.0
+            if creature.is_dead()
+                || creature.position.y <= -12.0
+                || creature.horizontal_distance_to(player_pos) >= 72.0
+            {
+                return false;
+            }
+            let (chunk, _) = ChunkPos::from_world(
+                creature.position.x.floor() as i32,
+                creature.position.y.floor() as i32,
+                creature.position.z.floor() as i32,
+            );
+            world.is_chunk_column_loaded(chunk.x, chunk.z)
         });
 
         // Apparitions périodiques.
@@ -484,6 +559,19 @@ impl Creatures {
     }
 }
 
+/// Vrai si aucun bloc solide ne coupe le segment entre `from` et `to`.
+pub fn has_line_of_sight(world: &World, from: Vec3, to: Vec3) -> bool {
+    let delta = to - from;
+    let distance = delta.length();
+    if distance < 1e-4 {
+        return true;
+    }
+    physics::raycast(from, delta / distance, distance, |x, y, z| {
+        world.is_solid(x, y, z)
+    })
+    .is_none()
+}
+
 /// Altitude de la première case d'air au-dessus d'un sol solide (avec deux cases de dégagement).
 pub fn find_ground(world: &World, x: i32, z: i32) -> Option<i32> {
     let mut y = WORLD_HEIGHT - 3;
@@ -538,6 +626,18 @@ mod tests {
         world
     }
 
+    /// Plateforme plate suspendue dans le vide : sol déterministe, indépendant du relief.
+    fn flat_platform(world: &mut World, y: i32) {
+        for x in 2..=22 {
+            for z in 6..=12 {
+                let _ = world.set_block(x, y, z, Block::Stone.id());
+                for clear in y + 1..=y + 4 {
+                    let _ = world.set_block(x, clear, z, Block::Air.id());
+                }
+            }
+        }
+    }
+
     #[test]
     fn creature_falls_onto_the_ground() {
         let world = loaded_world(2);
@@ -583,22 +683,124 @@ mod tests {
 
     #[test]
     fn roncier_chases_and_attacks_the_player() {
-        let world = loaded_world(2);
-        let spawn = world.spawn_point();
+        let mut world = loaded_world(2);
+        flat_platform(&mut world, 44);
+        let player = Vec3::new(6.5, 45.0, 9.5);
         let mut creatures = Creatures::new(2026);
-        let start = spawn + Vec3::new(6.0, 0.5, 0.0);
-        creatures.spawn_at(CreatureKind::Roncier, start);
+        creatures.spawn_at(CreatureKind::Roncier, Vec3::new(12.5, 45.0, 9.5));
         let mut attacks = Vec::new();
         for _ in 0..600 {
-            attacks.extend(creatures.update(1.0 / 60.0, &world, spawn, 0.0, true));
+            attacks.extend(creatures.update(1.0 / 60.0, &world, player, 0.0, true));
             if !attacks.is_empty() {
                 break;
             }
         }
         assert!(!attacks.is_empty(), "le Roncier aurait dû atteindre et frapper le joueur");
         assert_eq!(attacks[0].damage, 2.0);
-        let distance = creatures.list()[0].horizontal_distance_to(spawn);
+        let distance = creatures.list()[0].horizontal_distance_to(player);
         assert!(distance < 2.2, "distance finale : {distance}");
+    }
+
+    #[test]
+    fn roncier_does_not_see_or_attack_through_walls() {
+        let mut world = loaded_world(2);
+        flat_platform(&mut world, 44);
+        // Mur de 3 blocs de haut sur toute la largeur de la plateforme.
+        for y in 45..=47 {
+            for z in 6..=12 {
+                assert!(world.set_block(9, y, z, Block::Stone.id()));
+            }
+        }
+        let player = Vec3::new(6.5, 45.0, 9.5);
+        let mut rng = Rng::new(21);
+        let mut roncier =
+            Creature::new(1, CreatureKind::Roncier, Vec3::new(12.5, 45.0, 9.5), &mut rng);
+        for _ in 0..600 {
+            let attack = roncier.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
+            assert!(attack.is_none(), "le Roncier ne doit pas frapper à travers un mur");
+        }
+        assert!(
+            roncier.horizontal_distance_to(player) > 1.7,
+            "le mur doit bloquer l'approche"
+        );
+    }
+
+    #[test]
+    fn roncier_does_not_attack_from_another_altitude() {
+        let mut world = loaded_world(2);
+        flat_platform(&mut world, 44);
+        // Pilier de 3 blocs : le Roncier se tient 3 blocs au-dessus du joueur.
+        for y in 45..=47 {
+            assert!(world.set_block(6, y, 9, Block::Stone.id()));
+        }
+        let player = Vec3::new(8.0, 45.0, 9.5);
+        let mut rng = Rng::new(5);
+        let mut roncier =
+            Creature::new(1, CreatureKind::Roncier, Vec3::new(6.5, 48.0, 9.5), &mut rng);
+        roncier.state = AiState::Chase;
+        // Distance horizontale 1,5 (≤ 1,7), ligne de vue dégagée, mais 3 blocs plus haut.
+        let attack = roncier.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
+        assert!(attack.is_none(), "pas de coup depuis une autre altitude");
+        // Même distance horizontale, au même niveau : le coup part.
+        roncier.position = Vec3::new(9.5, 45.0, 9.5);
+        let attack = roncier.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
+        assert!(attack.is_some(), "au même niveau, le Roncier doit frapper");
+    }
+
+    #[test]
+    fn creature_outside_loaded_columns_is_removed_instead_of_falling() {
+        let world = loaded_world(2);
+        let spawn = world.spawn_point();
+        let mut creatures = Creatures::new(7);
+        creatures.spawn_at(CreatureKind::Roncier, spawn + Vec3::new(60.0, 0.0, 0.0));
+        creatures.spawn_at(CreatureKind::Sylvain, spawn + Vec3::new(2.0, 0.0, 0.0));
+        let attacks = creatures.update(1.0 / 60.0, &world, spawn, 0.0, true);
+        assert!(attacks.is_empty());
+        assert_eq!(creatures.len(), 1, "celle hors des colonnes chargées est retirée");
+        assert_eq!(creatures.list()[0].kind, CreatureKind::Sylvain);
+    }
+
+    #[test]
+    fn creatures_round_trip_through_save() {
+        let mut creatures = Creatures::new(42);
+        creatures.spawn_at(CreatureKind::Roncier, Vec3::new(4.5, 40.0, 6.5));
+        creatures.spawn_at(CreatureKind::Sylvain, Vec3::new(10.5, 41.0, 2.5));
+        creatures.list[0].health = 3.0;
+        creatures.list[0].yaw = 1.2;
+        let saved = creatures.to_save();
+        let restored = Creatures::from_save(42, &saved);
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored.to_save(), saved);
+        assert!(restored.next_id > creatures.list.iter().map(|c| c.id).max().unwrap());
+
+        // Entrées altérées : position non finie, santé négative → ignorées ; santé bornée.
+        let tampered = vec![
+            CreatureSave {
+                id: 9,
+                kind: CreatureKind::Roncier,
+                position: [f32::NAN, 40.0, 0.0],
+                yaw: 0.0,
+                health: 5.0,
+            },
+            CreatureSave {
+                id: 10,
+                kind: CreatureKind::Sylvain,
+                position: [1.0, 40.0, 1.0],
+                yaw: 0.0,
+                health: -3.0,
+            },
+            CreatureSave {
+                id: 11,
+                kind: CreatureKind::Sylvain,
+                position: [1.0, 40.0, 1.0],
+                yaw: f32::INFINITY,
+                health: 99.0,
+            },
+        ];
+        let cleaned = Creatures::from_save(42, &tampered);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned.list()[0].health, CreatureKind::Sylvain.max_health());
+        assert_eq!(cleaned.list()[0].yaw, 0.0);
     }
 
     #[test]

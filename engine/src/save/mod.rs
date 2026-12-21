@@ -13,6 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::voxel::block::Block;
+
 /// Version du format de sauvegarde.
 pub const SAVE_FORMAT_VERSION: u32 = 1;
 /// Version du fichier binaire des blocs.
@@ -242,7 +244,22 @@ impl SaveManager {
         dir_name: &str,
     ) -> Result<(WorldHeader, Vec<BlockModification>, Vec<u8>), SaveError> {
         let dir = self.root.join(dir_name);
-        let header_bytes = fs::read(dir.join("world.json"))?;
+        let header_path = dir.join("world.json");
+        let header_bytes = match fs::read(&header_path) {
+            Ok(bytes) => bytes,
+            // Crash entre deux renommages : world.json a disparu mais sa copie de secours existe.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let backup = dir.join("world.json.bak");
+                match fs::read(&backup) {
+                    Ok(bytes) => {
+                        log::warn!("world.json absent : restauration depuis world.json.bak");
+                        bytes
+                    }
+                    Err(_) => return Err(err.into()),
+                }
+            }
+            Err(err) => return Err(err.into()),
+        };
         let header: WorldHeader = serde_json::from_slice(&header_bytes)
             .map_err(|err| SaveError::Corrupted(format!("world.json illisible : {err}")))?;
         if header.version == 0 || header.version > SAVE_FORMAT_VERSION {
@@ -286,8 +303,17 @@ impl SaveManager {
         let player_json = match fs::read(dir.join("player.json")) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                log::warn!("player.json absent : état du joueur par défaut");
-                b"{}".to_vec()
+                // Crash entre deux renommages : repli sur la copie de secours si elle existe.
+                match fs::read(dir.join("player.json.bak")) {
+                    Ok(bytes) => {
+                        log::warn!("player.json absent : restauration depuis player.json.bak");
+                        bytes
+                    }
+                    Err(_) => {
+                        log::warn!("player.json absent : état du joueur par défaut");
+                        b"{}".to_vec()
+                    }
+                }
             }
             Err(err) => return Err(err.into()),
         };
@@ -374,6 +400,12 @@ fn read_blocks_file(path: &Path) -> Result<(Vec<BlockModification>, u32), SaveEr
         let y = i32::from_le_bytes(data[offset + 4..offset + 8].try_into().unwrap());
         let z = i32::from_le_bytes(data[offset + 8..offset + 12].try_into().unwrap());
         let id = u16::from_le_bytes(data[offset + 12..offset + 14].try_into().unwrap());
+        // Un identifiant inconnu donnerait un bloc invisible mais solide et incassable.
+        if Block::from_id(id).is_none() {
+            return Err(SaveError::Corrupted(format!(
+                "{path:?} : identifiant de bloc inconnu {id}"
+            )));
+        }
         blocks.push((x, y, z, id));
         offset += BLOCKS_ENTRY_LEN;
     }
@@ -512,5 +544,51 @@ mod tests {
         assert_eq!(a, "foret");
         assert_eq!(b, "foret-2");
         assert_eq!(saves.list_worlds().len(), 2);
+    }
+
+    #[test]
+    fn unknown_block_id_is_rejected() {
+        let temp = TempDir::new("badid");
+        let saves = SaveManager::new(&temp.0);
+        let dir = saves.save_world("Monde", 7, &[(0, 10, 0, 999u16)], b"{}", None).unwrap();
+        let err = saves.load_world(&dir).unwrap_err();
+        assert!(matches!(err, SaveError::Corrupted(_)), "{err}");
+    }
+
+    #[test]
+    fn missing_world_json_falls_back_to_backup() {
+        let temp = TempDir::new("noworld");
+        let saves = SaveManager::new(&temp.0);
+        let first = vec![(0, 10, 0, 1u16)];
+        let second = vec![(0, 10, 0, 2u16), (1, 10, 0, 3u16)];
+        let dir = saves.save_world("Monde", 7, &first, b"{\"v\":1}", None).unwrap();
+        saves.save_world("Monde", 7, &second, b"{\"v\":2}", Some(&dir)).unwrap();
+        fs::remove_file(saves.world_dir(&dir).join("world.json")).unwrap();
+        // world.json.bak et blocks.bin.bak viennent tous deux de la première sauvegarde.
+        let (header, blocks, player) = saves.load_world(&dir).unwrap();
+        assert_eq!(header.block_count, 1);
+        assert_eq!(blocks, first);
+        assert_eq!(player, b"{\"v\":2}");
+    }
+
+    #[test]
+    fn missing_player_json_falls_back_to_backup() {
+        let temp = TempDir::new("noplayerbak");
+        let saves = SaveManager::new(&temp.0);
+        let dir = saves.save_world("Monde", 7, &[], b"{\"v\":1}", None).unwrap();
+        saves.save_world("Monde", 7, &[], b"{\"v\":2}", Some(&dir)).unwrap();
+        fs::remove_file(saves.world_dir(&dir).join("player.json")).unwrap();
+        let (_, _, player) = saves.load_world(&dir).unwrap();
+        assert_eq!(player, b"{\"v\":1}");
+    }
+
+    #[test]
+    fn missing_world_json_without_backup_reports_error() {
+        let temp = TempDir::new("noworldbak");
+        let saves = SaveManager::new(&temp.0);
+        let dir = saves.save_world("Monde", 7, &[], b"{}", None).unwrap();
+        fs::remove_file(saves.world_dir(&dir).join("world.json")).unwrap();
+        let err = saves.load_world(&dir).unwrap_err();
+        assert!(matches!(err, SaveError::Io(_)), "{err}");
     }
 }

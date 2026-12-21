@@ -2,6 +2,10 @@
 //!
 //! Lancement : `cargo run --release -p aube-game`.
 
+// Pas de fenêtre de console dans l'exécutable de release Windows (double-clic) ; en debug, la
+// console reste disponible pour les journaux.
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
 mod app;
 mod crafting;
 mod gameplay;
@@ -43,7 +47,27 @@ COMMANDES EN JEU :
     Échap                Pause
     F11                  Plein écran";
 
+/// Rattache le processus au terminal parent (cmd, PowerShell) sous Windows.
+///
+/// L'exécutable de release est compilé sans console : ce rattachement permet à `--help`,
+/// `--version` et aux erreurs d'arguments de s'afficher quand le jeu est lancé depuis un
+/// terminal. Un double-clic n'a pas de console parente : l'appel échoue sans créer de fenêtre.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console() {
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    // ATTACH_PARENT_PROCESS = -1.
+    unsafe {
+        AttachConsole(u32::MAX);
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_parent_console() {}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    attach_parent_console();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let mut config_path = PathBuf::from(CONFIG_FILE_NAME);

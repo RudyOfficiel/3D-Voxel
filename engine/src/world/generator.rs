@@ -1,5 +1,8 @@
 //! Génération procédurale et déterministe du monde : reliefs, plages, forêts.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use glam::IVec3;
 use noise::{NoiseFn, Perlin};
 
@@ -18,6 +21,8 @@ pub const BEACH_HEIGHT: i32 = 19;
 /// Colonne de départ protégée : aucun arbre n'y pousse.
 pub const SPAWN_X: i32 = 8;
 pub const SPAWN_Z: i32 = 8;
+/// Taille maximale du cache des hauteurs de colonnes (le cache est vidé au-delà).
+const HEIGHT_CACHE_LIMIT: usize = 32_768;
 
 /// Grande zone écologique (utilisée par le HUD et préparée pour les biomes futurs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,13 +54,17 @@ pub struct Tree {
     pub seed: u64,
 }
 
-/// Générateur sans état : le monde est une fonction pure de la graine et des coordonnées.
+/// Générateur déterministe : le monde est une fonction pure de la graine et des coordonnées.
+///
+/// Les hauteurs de colonnes sont mises en cache (les 4 chunks verticaux d'une même colonne
+/// partagent ainsi le même calcul de bruit).
 #[derive(Debug, Clone)]
 pub struct WorldGen {
     seed: u64,
     continent: Perlin,
     hills: Perlin,
     forest: Perlin,
+    height_cache: RefCell<HashMap<(i32, i32), i32>>,
 }
 
 impl WorldGen {
@@ -67,6 +76,7 @@ impl WorldGen {
             continent: Perlin::new(lo),
             hills: Perlin::new(hi ^ 0x9E37_79B9),
             forest: Perlin::new(lo.rotate_left(13) ^ hi.rotate_right(7) ^ 0x51ED_270B),
+            height_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -76,6 +86,21 @@ impl WorldGen {
 
     /// Altitude de la première case d'air au-dessus du sol pour une colonne.
     pub fn height_at(&self, x: i32, z: i32) -> i32 {
+        let cached = self.height_cache.borrow().get(&(x, z)).copied();
+        if let Some(height) = cached {
+            return height;
+        }
+        let height = self.compute_height(x, z);
+        let mut cache = self.height_cache.borrow_mut();
+        if cache.len() >= HEIGHT_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert((x, z), height);
+        height
+    }
+
+    /// Calcul du bruit de relief pour une colonne (sans cache).
+    fn compute_height(&self, x: i32, z: i32) -> i32 {
         let fx = x as f64;
         let fz = z as f64;
         let continent = fbm2(&self.continent, fx, fz, 4, 0.0065);
@@ -106,11 +131,15 @@ impl WorldGen {
 
     /// Arbre éventuel dont le tronc occupe la colonne `(x, z)`.
     pub fn tree_at(&self, x: i32, z: i32) -> Option<Tree> {
+        self.tree_at_with_height(x, z, self.height_at(x, z))
+    }
+
+    /// Comme [`WorldGen::tree_at`], avec une hauteur de colonne déjà connue.
+    fn tree_at_with_height(&self, x: i32, z: i32, h: i32) -> Option<Tree> {
         // Zone de départ dégagée pour apparaître dans une clairière.
         if (x - SPAWN_X).abs() <= 3 && (z - SPAWN_Z).abs() <= 3 {
             return None;
         }
-        let h = self.height_at(x, z);
         if h <= BEACH_HEIGHT {
             return None;
         }
@@ -139,11 +168,18 @@ impl WorldGen {
         let dirt = Block::Dirt.id();
         let stone = Block::Stone.id();
 
+        // Hauteurs de la zone du chunk et de sa bordure de 2 blocs (houppiers), calculées une fois.
+        const EXT: usize = CHUNK_SIZE + 4;
+        let mut heights = [[0i32; EXT]; EXT];
+        for (iz, row) in heights.iter_mut().enumerate() {
+            for (ix, cell) in row.iter_mut().enumerate() {
+                *cell = self.height_at(origin.x - 2 + ix as i32, origin.z - 2 + iz as i32);
+            }
+        }
+
         for lz in 0..CHUNK_SIZE {
             for lx in 0..CHUNK_SIZE {
-                let wx = origin.x + lx as i32;
-                let wz = origin.z + lz as i32;
-                let height = self.height_at(wx, wz);
+                let height = heights[lz + 2][lx + 2];
                 let beach = height <= BEACH_HEIGHT;
 
                 for ly in 0..CHUNK_SIZE {
@@ -167,9 +203,18 @@ impl WorldGen {
         }
 
         // Les houppiers débordent de 2 blocs : on examine aussi les colonnes voisines.
-        for tz in (origin.z - 2)..(origin.z + CHUNK_SIZE_I + 2) {
-            for tx in (origin.x - 2)..(origin.x + CHUNK_SIZE_I + 2) {
-                if let Some(tree) = self.tree_at(tx, tz) {
+        // Un arbre d'une colonne de hauteur `h` occupe les blocs `h+1` à `h+6` au plus : les
+        // colonnes hors de cette bande sont ignorées sans calculer leur forêt.
+        let tree_min_h = origin.y - 6;
+        let tree_max_h = origin.y + CHUNK_SIZE_I - 2;
+        for (iz, row) in heights.iter().enumerate() {
+            for (ix, &h) in row.iter().enumerate() {
+                if h < tree_min_h || h > tree_max_h {
+                    continue;
+                }
+                let tx = origin.x - 2 + ix as i32;
+                let tz = origin.z - 2 + iz as i32;
+                if let Some(tree) = self.tree_at_with_height(tx, tz, h) {
                     stamp_tree(&mut chunk, origin, tx, tz, &tree);
                 }
             }
@@ -328,6 +373,20 @@ mod tests {
         }
         assert!(trees > 40, "trop peu d'arbres : {trees}");
         assert!(trees < 1200, "trop d'arbres : {trees}");
+    }
+
+    #[test]
+    fn cached_heights_do_not_change_generated_blocks() {
+        let cached = WorldGen::new(2026);
+        let pos = ChunkPos::from_world(SPAWN_X, 30, SPAWN_Z).0;
+        let first = cached.generate_chunk(pos);
+        // Deuxième génération : les hauteurs viennent du cache.
+        let second = cached.generate_chunk(pos);
+        let fresh = WorldGen::new(2026).generate_chunk(pos);
+        assert_eq!(first.blocks(), fresh.blocks());
+        assert_eq!(second.blocks(), fresh.blocks());
+        let height = cached.height_at(SPAWN_X, SPAWN_Z);
+        assert_eq!(height, WorldGen::new(2026).height_at(SPAWN_X, SPAWN_Z));
     }
 
     #[test]

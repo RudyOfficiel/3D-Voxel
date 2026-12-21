@@ -2,7 +2,7 @@
 
 pub mod generator;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use glam::{IVec3, Vec3};
 
@@ -12,7 +12,7 @@ pub use generator::{
 };
 
 use crate::voxel::block::{Block, BlockId, is_solid_id};
-use crate::voxel::chunk::{CHUNK_SIZE, CHUNK_SIZE_I, Chunk, ChunkPos};
+use crate::voxel::chunk::{CHUNK_SIZE, Chunk, ChunkPos};
 
 /// Résultat d'une passe de streaming.
 #[derive(Debug, Default)]
@@ -32,6 +32,15 @@ pub struct World {
     modifications: HashMap<IVec3, BlockId>,
     dirty_meshes: HashSet<ChunkPos>,
     chunk_radius: i32,
+    /// Modifications indexées par chunk (`[x, y, z]` locaux) pour appliquer vite un chunk chargé.
+    modifications_by_chunk: HashMap<ChunkPos, HashMap<[usize; 3], BlockId>>,
+    /// Chunks générés vides : non stockés en mémoire, mémorisés pour ne pas les régénérer.
+    empty_chunks: HashSet<ChunkPos>,
+    /// File des chunks restant à charger autour du dernier centre de streaming.
+    stream_queue: VecDeque<ChunkPos>,
+    stream_center: Option<ChunkPos>,
+    /// Nombre de reconstructions de la file de streaming (diagnostic et tests).
+    stream_rebuilds: u64,
 }
 
 impl World {
@@ -44,6 +53,11 @@ impl World {
             modifications: HashMap::new(),
             dirty_meshes: HashSet::new(),
             chunk_radius: chunk_radius.clamp(2, 16),
+            modifications_by_chunk: HashMap::new(),
+            empty_chunks: HashSet::new(),
+            stream_queue: VecDeque::new(),
+            stream_center: None,
+            stream_rebuilds: 0,
         }
     }
 
@@ -56,9 +70,19 @@ impl World {
     ) -> Self {
         let mut world = Self::new(name, seed, chunk_radius);
         for (pos, id) in modifications {
-            world.modifications.insert(pos, id);
+            world.record_modification(pos, id);
         }
         world
+    }
+
+    /// Enregistre une modification et met à jour l'index par chunk.
+    fn record_modification(&mut self, pos: IVec3, id: BlockId) {
+        self.modifications.insert(pos, id);
+        let (chunk_pos, local) = ChunkPos::from_world(pos.x, pos.y, pos.z);
+        self.modifications_by_chunk
+            .entry(chunk_pos)
+            .or_default()
+            .insert(local, id);
     }
 
     pub fn name(&self) -> &str {
@@ -145,6 +169,15 @@ impl World {
             return false;
         }
         let (pos, local) = ChunkPos::from_world(x, y, z);
+        if !self.chunks.contains_key(&pos) {
+            // Chunk vide non stocké : on le crée à la demande pour recevoir le bloc, à condition
+            // que sa colonne soit dans la zone chargée autour du joueur.
+            if id == Block::Air.id() || !self.is_chunk_column_loaded(pos.x, pos.z) {
+                return false;
+            }
+            self.empty_chunks.remove(&pos);
+            self.chunks.insert(pos, Chunk::new());
+        }
         let Some(chunk) = self.chunks.get_mut(&pos) else {
             return false;
         };
@@ -152,7 +185,7 @@ impl World {
             return false;
         }
         chunk.set(local[0], local[1], local[2], id);
-        self.modifications.insert(IVec3::new(x, y, z), id);
+        self.record_modification(IVec3::new(x, y, z), id);
         self.dirty_meshes.insert(pos);
 
         // Un bloc au bord du chunk change aussi l'éclairage/le culling du voisin.
@@ -174,68 +207,97 @@ impl World {
     }
 
     /// Charge un chunk et applique les modifications qui le concernent.
+    ///
+    /// Un chunk vide (après modifications) n'est pas stocké : il est mémorisé dans
+    /// `empty_chunks` pour ne pas être régénéré. Renvoie faux dans ce cas.
     fn load_chunk(&mut self, pos: ChunkPos) -> bool {
-        if self.chunks.contains_key(&pos) {
+        if self.chunks.contains_key(&pos) || self.empty_chunks.contains(&pos) {
             return false;
         }
         let mut chunk = self.generator.generate_chunk(pos);
-        let origin = pos.origin();
-        for (world_pos, &id) in &self.modifications {
-            let lx = world_pos.x - origin.x;
-            let ly = world_pos.y - origin.y;
-            let lz = world_pos.z - origin.z;
-            if (0..CHUNK_SIZE_I).contains(&lx)
-                && (0..CHUNK_SIZE_I).contains(&ly)
-                && (0..CHUNK_SIZE_I).contains(&lz)
-            {
-                chunk.set(lx as usize, ly as usize, lz as usize, id);
+        // Les modifications sont indexées par chunk : pas de parcours de toute la table.
+        if let Some(modifications) = self.modifications_by_chunk.get(&pos) {
+            for (&[lx, ly, lz], &id) in modifications {
+                chunk.set(lx, ly, lz, id);
             }
+        }
+        if chunk.is_empty() {
+            self.empty_chunks.insert(pos);
+            return false;
         }
         self.chunks.insert(pos, chunk);
         self.dirty_meshes.insert(pos);
+        // Les voisins déjà chargés doivent recalculer leurs faces de bordure et leur occlusion.
+        for (dx, dy, dz) in [
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ] {
+            let neighbor = pos.offset(dx, dy, dz);
+            if self.chunks.contains_key(&neighbor) {
+                self.dirty_meshes.insert(neighbor);
+            }
+        }
         true
     }
 
     /// Charge les chunks proches de `center` (au plus `budget` par appel) et décharge les lointains.
+    ///
+    /// La file de candidats n'est reconstruite (tri compris) que lorsque le chunk central change
+    /// ou que le rayon de chargement est modifié : les appels suivants la consomment telle quelle.
     pub fn update_streaming(&mut self, center: IVec3, budget: usize) -> StreamingResult {
         let center_chunk = ChunkPos::from_world(center.x, center.y, center.z).0;
         let radius = self.chunk_radius;
         let unload_radius = radius + 1;
-
         let mut unloaded = Vec::new();
-        self.chunks.retain(|pos, _| {
-            if pos.horizontal_distance_sq(center_chunk) > unload_radius * unload_radius {
-                unloaded.push(*pos);
-                false
-            } else {
-                true
-            }
-        });
-        if !unloaded.is_empty() {
-            let chunks = &self.chunks;
-            self.dirty_meshes.retain(|pos| chunks.contains_key(pos));
-        }
 
-        // Priorité : d'abord la colonne la plus proche, puis la hauteur la plus proche du joueur.
-        let mut candidates: Vec<((i32, i32, ChunkPos), ChunkPos)> = Vec::new();
-        for dz in -radius..=radius {
-            for dx in -radius..=radius {
-                let distance_sq = dx * dx + dz * dz;
-                if distance_sq > radius * radius {
-                    continue;
+        if self.stream_center != Some(center_chunk) {
+            self.stream_center = Some(center_chunk);
+            self.stream_rebuilds += 1;
+
+            self.chunks.retain(|pos, _| {
+                if pos.horizontal_distance_sq(center_chunk) > unload_radius * unload_radius {
+                    unloaded.push(*pos);
+                    false
+                } else {
+                    true
                 }
-                for cy in 0..WORLD_HEIGHT_CHUNKS {
-                    let pos = ChunkPos::new(center_chunk.x + dx, cy, center_chunk.z + dz);
-                    if !self.chunks.contains_key(&pos) {
-                        candidates.push(((distance_sq, (cy - center_chunk.y).abs(), pos), pos));
+            });
+            if !unloaded.is_empty() {
+                let chunks = &self.chunks;
+                self.dirty_meshes.retain(|pos| chunks.contains_key(pos));
+            }
+
+            // Priorité : d'abord la colonne la plus proche, puis la hauteur la plus proche du joueur.
+            let mut candidates: Vec<((i32, i32, ChunkPos), ChunkPos)> = Vec::new();
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let distance_sq = dx * dx + dz * dz;
+                    if distance_sq > radius * radius {
+                        continue;
+                    }
+                    for cy in 0..WORLD_HEIGHT_CHUNKS {
+                        let pos = ChunkPos::new(center_chunk.x + dx, cy, center_chunk.z + dz);
+                        if !self.chunks.contains_key(&pos) && !self.empty_chunks.contains(&pos) {
+                            candidates.push(((distance_sq, (cy - center_chunk.y).abs(), pos), pos));
+                        }
                     }
                 }
             }
+            candidates.sort_unstable_by_key(|(priority, _)| *priority);
+            self.stream_queue = candidates.into_iter().map(|(_, pos)| pos).collect();
         }
-        candidates.sort_unstable_by_key(|(priority, _)| *priority);
 
         let mut loaded = Vec::new();
-        for (_, pos) in candidates.into_iter().take(budget) {
+        let mut attempts = 0;
+        while attempts < budget {
+            let Some(pos) = self.stream_queue.pop_front() else {
+                break;
+            };
+            attempts += 1;
             if self.load_chunk(pos) {
                 loaded.push(pos);
             }
@@ -244,16 +306,46 @@ impl World {
         StreamingResult { loaded, unloaded }
     }
 
+    /// Vrai quand tous les chunks du rayon autour du dernier centre ont été traités.
+    pub fn is_streaming_idle(&self) -> bool {
+        self.stream_queue.is_empty()
+    }
+
+    /// Vrai si des maillages de chunks restent à reconstruire.
+    pub fn has_pending_meshes(&self) -> bool {
+        !self.dirty_meshes.is_empty()
+    }
+
+    /// Vrai si au moins un chunk de la colonne (`x`, `z`) est chargé.
+    pub fn is_chunk_column_loaded(&self, x: i32, z: i32) -> bool {
+        (0..WORLD_HEIGHT_CHUNKS).any(|cy| self.chunks.contains_key(&ChunkPos::new(x, cy, z)))
+    }
+
     /// Renvoie et vide la liste des chunks dont le maillage doit être reconstruit.
     pub fn take_dirty_meshes(&mut self) -> Vec<ChunkPos> {
+        self.take_dirty_meshes_limited(usize::MAX)
+    }
+
+    /// Comme [`World::take_dirty_meshes`], en limitant le nombre de chunks traités par appel.
+    /// Les chunks restants restent dans la file pour les trames suivantes.
+    pub fn take_dirty_meshes_limited(&mut self, max: usize) -> Vec<ChunkPos> {
+        if max == 0 || self.dirty_meshes.is_empty() {
+            return Vec::new();
+        }
         let dirty = std::mem::take(&mut self.dirty_meshes);
-        let mut result = Vec::with_capacity(dirty.len());
+        let mut result = Vec::with_capacity(dirty.len().min(max));
+        let mut deferred = Vec::new();
         for pos in dirty {
-            if let Some(chunk) = self.chunks.get_mut(&pos) {
-                chunk.mesh_dirty = false;
-                result.push(pos);
+            if result.len() < max {
+                if let Some(chunk) = self.chunks.get_mut(&pos) {
+                    chunk.mesh_dirty = false;
+                    result.push(pos);
+                }
+            } else if self.chunks.contains_key(&pos) {
+                deferred.push(pos);
             }
         }
+        self.dirty_meshes.extend(deferred);
         result
     }
 
@@ -266,6 +358,9 @@ impl World {
     /// Change le rayon de chargement ; les chunks hors du nouveau rayon seront déchargés.
     pub fn set_chunk_radius(&mut self, chunk_radius: i32) {
         self.chunk_radius = chunk_radius.clamp(2, 16);
+        // Le rayon a changé : la file de streaming sera reconstruite au prochain appel.
+        self.stream_center = None;
+        self.stream_queue.clear();
     }
 }
 
@@ -290,16 +385,45 @@ mod tests {
         world
     }
 
+    /// Positions des chunks non vides d'une colonne, d'après le générateur.
+    fn non_empty_chunks_in_column(world: &World, cx: i32, cz: i32) -> Vec<ChunkPos> {
+        (0..WORLD_HEIGHT_CHUNKS)
+            .map(|cy| ChunkPos::new(cx, cy, cz))
+            .filter(|pos| !world.generator().generate_chunk(*pos).is_empty())
+            .collect()
+    }
+
     #[test]
     fn streaming_loads_a_disc_of_chunk_columns() {
         let mut world = World::new("test", 2026, 2);
         let spawn = world.spawn_point();
         let center = IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32);
+        let center_chunk = ChunkPos::from_world(center.x, center.y, center.z).0;
         let result = world.update_streaming(center, usize::MAX);
-        // Colonnes avec dx²+dz² <= 4 : 13 colonnes × 4 chunks verticaux.
-        assert_eq!(result.loaded.len(), 13 * WORLD_HEIGHT_CHUNKS as usize);
-        assert_eq!(world.loaded_chunk_count(), 13 * WORLD_HEIGHT_CHUNKS as usize);
+        // Colonnes avec dx²+dz² <= 4 : 13 colonnes. Les chunks générés vides (souvent tout en haut)
+        // ne sont pas stockés en mémoire.
+        let mut expected = 0;
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                if dx * dx + dz * dz <= 4 {
+                    expected += non_empty_chunks_in_column(
+                        &world,
+                        center_chunk.x + dx,
+                        center_chunk.z + dz,
+                    )
+                    .len();
+                }
+            }
+        }
+        assert!(expected > 0);
+        assert_eq!(result.loaded.len(), expected);
+        assert_eq!(world.loaded_chunk_count(), expected);
+        assert!(result
+            .loaded
+            .iter()
+            .all(|pos| world.chunk(*pos).is_some_and(|chunk| !chunk.is_empty())));
         assert!(result.unloaded.is_empty());
+        assert!(world.is_streaming_idle());
     }
 
     #[test]
@@ -307,16 +431,145 @@ mod tests {
         let mut world = World::new("test", 2026, 3);
         let spawn = world.spawn_point();
         let center = IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32);
-        let first = world.update_streaming(center, 4);
-        assert_eq!(first.loaded.len(), 4);
         let center_chunk = ChunkPos::from_world(center.x, center.y, center.z).0;
-        assert!(first.loaded.iter().all(|pos| pos.x == center_chunk.x && pos.z == center_chunk.z));
-        // Le chunk vertical le plus proche de la hauteur du joueur est chargé en premier.
+        let mut column = non_empty_chunks_in_column(&world, center_chunk.x, center_chunk.z);
+        let first = world.update_streaming(center, 4);
+        // Le budget de 4 candidats couvre toute la colonne centrale (4 chunks verticaux).
+        let mut loaded = first.loaded.clone();
+        loaded.sort();
+        column.sort();
+        assert_eq!(loaded, column, "seuls les chunks non vides de la colonne centrale sont chargés");
         assert!(first.loaded.contains(&center_chunk));
-        // Les appels suivants chargent les colonnes voisines.
+        assert!(!world.is_streaming_idle());
+        // Les appels suivants chargent les colonnes voisines, sans re-trier la file.
+        let rebuilds = world.stream_rebuilds;
         let second = world.update_streaming(center, 4);
         assert_eq!(second.loaded.len(), 4);
-        assert!(second.loaded.iter().any(|pos| pos.x != center_chunk.x || pos.z != center_chunk.z));
+        assert!(second
+            .loaded
+            .iter()
+            .any(|pos| pos.x != center_chunk.x || pos.z != center_chunk.z));
+        assert_eq!(world.stream_rebuilds, rebuilds, "même centre : pas de reconstruction");
+    }
+
+    #[test]
+    fn loading_a_chunk_marks_loaded_neighbors_dirty() {
+        let mut world = World::new("test", 2026, 2);
+        let spawn = world.spawn_point();
+        let base = ChunkPos::from_world(spawn.x as i32, spawn.y as i32 - 1, spawn.z as i32).0;
+        let east = base.offset(1, 0, 0);
+        assert!(!world.generator().generate_chunk(base).is_empty());
+        assert!(!world.generator().generate_chunk(east).is_empty());
+        assert!(world.load_chunk(base));
+        assert!(world.take_dirty_meshes().contains(&base));
+        assert!(world.load_chunk(east));
+        let dirty = world.take_dirty_meshes();
+        assert!(dirty.contains(&east));
+        assert!(dirty.contains(&base), "le voisin déjà chargé doit être re-maillé");
+    }
+
+    #[test]
+    fn streaming_does_not_rebuild_when_center_is_unchanged() {
+        let mut world = loaded_world(2);
+        let spawn = world.spawn_point();
+        let center = IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32);
+        let rebuilds = world.stream_rebuilds;
+        assert!(rebuilds >= 1);
+        for _ in 0..3 {
+            let result = world.update_streaming(center, 3);
+            assert!(result.loaded.is_empty());
+            assert!(result.unloaded.is_empty());
+        }
+        assert_eq!(
+            world.stream_rebuilds, rebuilds,
+            "aucun tri ni parcours quand le centre ne change pas"
+        );
+        // Un déplacement de deux chunks reconstruit la file : nouveaux chunks et déchargements.
+        let moved = center + IVec3::new(32, 0, 0);
+        let result = world.update_streaming(moved, usize::MAX);
+        assert_eq!(world.stream_rebuilds, rebuilds + 1);
+        assert!(!result.loaded.is_empty());
+        assert!(!result.unloaded.is_empty());
+    }
+
+    #[test]
+    fn modifications_are_indexed_by_chunk() {
+        let spawn = World::new("test", 2026, 2).spawn_point();
+        let y = spawn.y as i32 - 1;
+        let a = IVec3::new(spawn.x as i32, y, spawn.z as i32);
+        let b = IVec3::new(spawn.x as i32 + 64, y, spawn.z as i32);
+        let mut world = World::restore(
+            "test",
+            2026,
+            2,
+            vec![(a, Block::Stone.id()), (b, Block::Planks.id())],
+        );
+        let pos_a = ChunkPos::from_world(a.x, a.y, a.z).0;
+        let pos_b = ChunkPos::from_world(b.x, b.y, b.z).0;
+        assert_ne!(pos_a, pos_b);
+        assert_eq!(world.modifications_by_chunk.len(), 2);
+        assert!(world.load_chunk(pos_a));
+        assert_eq!(world.get_block(a.x, a.y, a.z), Block::Stone.id());
+        assert_eq!(
+            world.get_block(b.x, b.y, b.z),
+            Block::Air.id(),
+            "l'autre chunk n'est pas chargé"
+        );
+        assert!(world.load_chunk(pos_b));
+        assert_eq!(world.get_block(b.x, b.y, b.z), Block::Planks.id());
+        // Une nouvelle modification met à jour l'index sans créer de doublon.
+        assert!(world.set_block(a.x, a.y, a.z, Block::Dirt.id()));
+        assert_eq!(world.modifications_by_chunk.get(&pos_a).map(HashMap::len), Some(1));
+        assert_eq!(world.get_block(a.x, a.y, a.z), Block::Dirt.id());
+    }
+
+    #[test]
+    fn empty_chunks_are_not_stored() {
+        let mut world = World::new("test", 2026, 2);
+        let spawn = world.spawn_point();
+        let center_chunk = ChunkPos::from_world(spawn.x as i32, spawn.y as i32, spawn.z as i32).0;
+        let empty_pos = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+            .flat_map(|(dx, dz)| {
+                (0..WORLD_HEIGHT_CHUNKS)
+                    .map(move |cy| ChunkPos::new(center_chunk.x + dx, cy, center_chunk.z + dz))
+            })
+            .find(|pos| world.generator().generate_chunk(*pos).is_empty())
+            .expect("un chunk vide autour du spawn");
+        assert!(!world.load_chunk(empty_pos));
+        assert!(!world.is_chunk_loaded(empty_pos));
+        assert_eq!(world.loaded_chunk_count(), 0);
+        assert!(world.empty_chunks.contains(&empty_pos));
+        let center = IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32);
+        let result = world.update_streaming(center, usize::MAX);
+        assert!(!result.loaded.contains(&empty_pos));
+        assert!(!world.is_chunk_loaded(empty_pos));
+    }
+
+    #[test]
+    fn loaded_columns_are_reported_for_creatures() {
+        let world = loaded_world(2);
+        let spawn = world.spawn_point();
+        let (chunk, _) = ChunkPos::from_world(spawn.x as i32, spawn.y as i32, spawn.z as i32);
+        assert!(world.is_chunk_column_loaded(chunk.x, chunk.z));
+        assert!(world.is_chunk_column_loaded(chunk.x + 1, chunk.z));
+        assert!(!world.is_chunk_column_loaded(chunk.x + 50, chunk.z));
+    }
+
+    #[test]
+    fn dirty_mesh_queue_can_be_processed_in_batches() {
+        let mut world = loaded_world(2);
+        let spawn = world.spawn_point();
+        // Bloc au bord du chunk x=0 : le chunk et son voisin x=1 deviennent à re-mailler.
+        let (x, y, z) = (15, spawn.y as i32 - 1, spawn.z as i32);
+        assert!(world.set_block(x, y, z, Block::Air.id()));
+        assert!(world.has_pending_meshes());
+        let first = world.take_dirty_meshes_limited(1);
+        assert_eq!(first.len(), 1);
+        assert!(world.has_pending_meshes(), "le reste attend la trame suivante");
+        let rest = world.take_dirty_meshes();
+        assert_eq!(rest.len(), 1);
+        assert!(!world.has_pending_meshes());
     }
 
     #[test]

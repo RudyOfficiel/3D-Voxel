@@ -6,6 +6,7 @@
 
 use aube_engine::renderer::pipeline::create_scene_pipelines;
 use aube_engine::renderer::texture::{GpuTexture, generate_atlas};
+use aube_engine::renderer::{DEPTH_FORMAT, apply_textures_delta};
 use aube_engine::voxel::block::tile;
 
 fn noop_device() -> (wgpu::Device, wgpu::Queue) {
@@ -72,4 +73,44 @@ fn wgsl_shaders_and_pipelines_validate() {
 
     let error = pollster::block_on(error_scope.pop());
     assert!(error.is_none(), "validation wgpu échouée : {error:?}");
+}
+
+#[test]
+fn ui_texture_deltas_are_applied_and_cleared() {
+    let (device, queue) = noop_device();
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        egui_wgpu::RendererOptions {
+            msaa_samples: 1,
+            depth_stencil_format: Some(DEPTH_FORMAT),
+            ..Default::default()
+        },
+    );
+    // Une passe egui hors écran produit un delta de textures (police par défaut).
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run_pass(input, |ctx| {
+        egui::Area::new(egui::Id::unique("test"))
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("Test");
+            });
+    });
+    let mut delta = output.textures_delta;
+    assert!(
+        !delta.set.is_empty(),
+        "egui doit fournir au moins la texture de police"
+    );
+    apply_textures_delta(&mut renderer, &device, &queue, &mut delta);
+    assert!(
+        delta.set.is_empty() && delta.free.is_empty(),
+        "le delta doit être appliqué puis vidé"
+    );
 }

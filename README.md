@@ -29,7 +29,8 @@ git --version
 ## Télécharger le jeu (Windows, sans Rust)
 
 Une version compilée est publiée dans les [Releases GitHub](https://github.com/RudyOfficiel/3D-Voxel/releases) :
-téléchargez `aubelande.exe` et lancez-le. Rust n'est pas nécessaire.
+téléchargez `aubelande.exe` et lancez-le. Rust n'est pas nécessaire. L'exécutable Windows est compilé
+sans fenêtre de console : le jeu s'ouvre directement, sans terminal noir.
 
 Windows peut afficher un avertissement SmartScreen, car l'exécutable n'est pas signé : cliquez sur
 « Informations complémentaires », puis sur « Exécuter quand même ».
@@ -53,6 +54,9 @@ Options de ligne de commande :
 aubelande.exe --help
 aubelande.exe --world "Ma forêt" --seed 12345   # crée/charge un monde nommé avec une graine précise
 ```
+
+L'exécutable de release Windows est compilé sans console : `--help` et `--version` affichent leur texte dans
+le terminal qui lance le jeu (cmd ou PowerShell). Un double-clic n'ouvre que la fenêtre du jeu.
 
 ## Commandes
 
@@ -115,12 +119,14 @@ Dernière exécution dans l'environnement de développement (conteneur Linux, sa
 
 | Commande | Résultat |
 | --- | --- |
-| `cargo test --workspace --features aube-engine/noop` | 66 tests moteur + 1 test noop + 41 tests jeu : **108 réussis, 0 échec** |
+| `cargo test --workspace --features aube-engine/noop` | 80 tests moteur + 2 tests noop + 53 tests jeu : **135 réussis, 0 échec** |
 | `cargo build --release -p aube-game` | binaire `target/release/aubelande` produit (Linux) |
+| `cargo clippy --workspace --all-targets --features aube-engine/noop` | 0 erreur (avertissements de style déjà présents) |
 
-**Non vérifié à l'exécution** : l'ouverture réelle de la fenêtre, le rendu GPU, les ombres, la fluidité et
-les entrées clavier/souris n'ont pas pu être testés dans cet environnement sans affichage. Ils restent à
-valider sur le poste Windows (`cargo run --release -p aube-game`).
+**Vérifié sous Xvfb avec rendu logiciel (Mesa lavapipe)** : ouverture de la fenêtre, menu principal,
+chargement progressif d'une partie, jeu, mort et réapparition, sortie par le menu pause avec sauvegarde unique.
+**Non vérifié** : une vraie carte graphique et un poste Windows physique (l'exécutable Windows est compilé et
+testé par GitHub Actions, mais il n'est pas lancé depuis cet environnement).
 
 ## Données locales
 

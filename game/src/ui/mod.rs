@@ -825,6 +825,38 @@ pub fn pause_menu(
     action
 }
 
+/// Message affiché pendant le chargement initial progressif des chunks.
+pub fn loading_notice(ctx: &egui::Context) {
+    egui::Area::new(egui::Id::unique("aube_loading"))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(10, 13, 22, 235))
+                .inner_margin(Margin::symmetric(28, 20))
+                .corner_radius(CornerRadius::same(14))
+                .stroke(Stroke::new(1.0, GOLD))
+                .show(ui, |ui| {
+                    ui.set_width(320.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Chargement du monde…")
+                                .size(22.0)
+                                .strong()
+                                .color(GOLD),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Les chunks autour de vous se préparent.")
+                                .size(13.5)
+                                .color(MUTED),
+                        );
+                    });
+                });
+        });
+}
+
 /// Écran de mort : voile sombre, bilan et bouton pour réapparaître.
 pub fn death_screen(ctx: &egui::Context, dropped: usize) -> DeathAction {
     let mut action = DeathAction::default();
@@ -917,6 +949,13 @@ mod tests {
         let mut output = ctx.run_pass(raw_input(), ui);
         output.textures_delta.clear();
         output
+    }
+
+    #[test]
+    fn loading_notice_draws() {
+        let ctx = egui::Context::default();
+        let output = run_pass(&ctx, loading_notice);
+        assert!(!output.shapes.is_empty(), "le message de chargement doit dessiner");
     }
 
     #[test]

@@ -94,13 +94,24 @@ impl Player {
     }
 
     /// Reconstitue un joueur depuis une sauvegarde (joueur existant ou nouveau).
+    ///
+    /// Valide les valeurs relues : position, point de réapparition et angle finis, santé dans
+    /// `[0, MAX_HEALTH]`, case sélectionnée dans la barre rapide, inventaire assaini.
     pub fn from_save(save: PlayerSave) -> Self {
-        let mut player = Self::new(Vec3::from_array(save.spawn));
-        player.position = Vec3::from_array(save.position);
-        player.yaw = save.yaw;
-        player.health = save.health.clamp(0.0, MAX_HEALTH);
+        let finite = |values: [f32; 3]| {
+            let vec = Vec3::from_array(values);
+            if vec.is_finite() { vec } else { Vec3::ZERO }
+        };
+        let mut player = Self::new(finite(save.spawn));
+        player.position = finite(save.position);
+        player.yaw = if save.yaw.is_finite() { save.yaw } else { 0.0 };
+        player.health = if save.health.is_finite() {
+            save.health.clamp(0.0, MAX_HEALTH)
+        } else {
+            MAX_HEALTH
+        };
         player.selected = save.selected.min(crate::inventory::HOTBAR_SIZE - 1);
-        player.inventory = save.inventory;
+        player.inventory = save.inventory.sanitized();
         player
     }
 
@@ -376,6 +387,35 @@ mod tests {
         player.respawn(spawn);
         assert_eq!(player.health, MAX_HEALTH);
         assert!(!player.is_dead());
+    }
+
+    #[test]
+    fn from_save_rejects_non_finite_values_and_clamps_health_and_inventory() {
+        let mut save = Player::new(Vec3::new(4.0, 30.0, 4.0)).to_save();
+        save.position = [f32::NAN, f32::INFINITY, 3.0];
+        save.spawn = [0.0, f32::NEG_INFINITY, 0.0];
+        save.yaw = f32::NAN;
+        save.health = 999.0;
+        save.selected = 40;
+        save.inventory.set_slot(0, Some(crate::inventory::ItemStack::new(ItemId::Dirt, 500)));
+        save.inventory.set_slot(1, Some(crate::inventory::ItemStack::new(ItemId::StoneAxe, 9)));
+        let player = Player::from_save(save);
+        assert!(player.position.is_finite());
+        assert!(player.spawn.is_finite());
+        assert_eq!(player.position, Vec3::ZERO);
+        assert_eq!(player.spawn, Vec3::ZERO);
+        assert_eq!(player.yaw, 0.0);
+        assert_eq!(player.health, MAX_HEALTH);
+        assert_eq!(player.selected, crate::inventory::HOTBAR_SIZE - 1);
+        assert_eq!(player.inventory.count_item(ItemId::Dirt), crate::inventory::MAX_STACK);
+        assert_eq!(player.inventory.count_item(ItemId::StoneAxe), 1);
+
+        // Santé négative ou non finie : bornée ou valeur par défaut.
+        let mut save = Player::new(Vec3::new(4.0, 30.0, 4.0)).to_save();
+        save.health = -4.0;
+        assert_eq!(Player::from_save(save.clone()).health, 0.0);
+        save.health = f32::NAN;
+        assert_eq!(Player::from_save(save).health, MAX_HEALTH);
     }
 
     #[test]
