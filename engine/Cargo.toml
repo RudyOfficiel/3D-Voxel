@@ -1,0 +1,31 @@
+[package]
+name = "aube-engine"
+description = "Aube Engine : moteur de jeu voxel modulaire (rendu wgpu, mondes procéduraux, physique, sauvegarde)."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# Backend de test sans GPU : valide les shaders et les pipelines sans affichage.
+noop = ["wgpu/noop"]
+
+[dependencies]
+wgpu.workspace = true
+winit.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+log.workspace = true
+noise.workspace = true
+thiserror.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+
+[dev-dependencies]
+image.workspace = true

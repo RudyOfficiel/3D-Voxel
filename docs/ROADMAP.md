@@ -1,0 +1,66 @@
+# Feuille de route — Aube Engine & Aubelande
+
+Chaque jalon est validé par une compilation, des tests et une session de jeu réelle avant de passer au
+suivant. Les fonctionnalités d'un jalon sont livrées ensemble, pas à moitié.
+
+## v0.1.0 — Prototype jouable (jalons A à D + contenu initial)
+
+- [x] Dépôt, workspace Cargo, documentation, configuration Git.
+- [x] Noyau du moteur : temps, entrées, configuration, erreurs, aléatoire déterministe.
+- [x] Rendu wgpu : fenêtre, profondeur, ciel, scène éclairée, brouillard, egui.
+- [x] Chunks 16³, maillage avec culling, occlusion ambiante et atlas procédural.
+- [x] Génération d'une région forestière : reliefs, plages, arbres, streaming des chunks.
+- [x] Caméra troisième personne (souris, molette, anti-collision) et personnage voxel animé.
+- [x] Physique : gravité, saut, course, collisions, raycast de ciblage.
+- [x] Minage, pose de blocs, récolte, barre rapide, inventaire, établi et recettes.
+- [x] Créatures : Sylvain (paisible) et Roncier (hostile), combat simple, dégâts et réapparition.
+- [x] Sauvegarde/chargement atomiques du monde et du joueur.
+
+## v0.2.0 — Fondations de survie
+
+- [ ] Audio : pas, minage, pose, ambiance forestière, musiques ; module `engine::audio` (rodio).
+- [ ] Cycle jour/nuit et lumière dynamique (uniform soleil, ciel interpolé).
+- [ ] Faim, énergie, consommation de nourriture (baies, viande), régénération.
+- [ ] Élevage/harvest des Sylvains, apparition des Ronciers liée à la nuit.
+- [ ] Écran de paramètres : graphismes (distance, VSync, FOV), audio, commandes.
+- [ ] Menu de sélection des mondes avec vignettes et suppression confirmée.
+
+## v0.3.0 — Monde plus riche
+
+- [ ] Biomes : forêt, clairière, collines, montagnes, désert ; transitions par bruit de température/humidité.
+- [ ] Eau (bloc transparent, nage), rivières et lacs.
+- [ ] Grottes 3D et minerais (charbon, fer, cuivre, or).
+- [ ] Structures : ruines, camps, villages ; coffres et butin.
+- [ ] Génération asynchrone sur threads + mesure des performances (HUD debug).
+
+## v0.4.0 — RPG et combat
+
+- [ ] Expérience, niveaux, points de compétence.
+- [ ] Armes (épée, arc), armures, durabilité, amélioration à l'établi.
+- [ ] Bestiaire élargi, créatures de nuit, premier boss de donjon.
+- [ ] Donjons générés et récompenses.
+
+## v0.5.0 — Construction et agriculture
+
+- [ ] Blocs décoratifs et matériaux avancés, portes, escaliers, vitrages.
+- [ ] Agriculture (labour, graines, croissance), cuisine.
+- [ ] Pêche, chasse, artisanat étendu.
+
+## v0.6.0 — Multijoueur coopératif
+
+- [ ] Protocole réseau (QUIC ou UDP fiabilisé) : client/serveur autoritaire.
+- [ ] Monde partagé, synchronisation des blocs, des entités et des joueurs.
+- [ ] Invitations, liste de serveurs, sauvegardes côté serveur.
+- [ ] Gestion des déconnexions et reconnexions.
+
+## v1.0.0 — Publication
+
+- [ ] Équilibrage complet, tutoriel, accessibilité, manettes.
+- [ ] Optimisations mesurées (greedy meshing si nécessaire, LOD, occlusion).
+- [ ] Installateurs Windows/Linux et serveurs publics.
+
+## Outils (transverses)
+
+- [ ] Visualiseur de chunks et statistiques de rendu (F3).
+- [ ] Éditeur de blocs et de recettes à chaud.
+- [ ] Éditeur de monde (peinture de biomes, structures).

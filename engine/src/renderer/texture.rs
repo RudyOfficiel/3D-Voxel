@@ -1,0 +1,452 @@
+//! Atlas de textures procédural (8×8 tuiles de 16 px) et création de textures GPU.
+
+use crate::voxel::block::tile;
+
+/// Texture GPU avec sa vue et son échantillonneur.
+pub struct GpuTexture {
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    pub sampler: wgpu::Sampler,
+}
+
+impl GpuTexture {
+    /// Envoie une image RGBA8 (espace sRGB) sur le GPU avec filtrage au plus proche voisin.
+    pub fn from_rgba8(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Self {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some(&format!("{label}_sampler")),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 0.0,
+            compare: None,
+            anisotropy_clamp: 1,
+            border_color: None,
+        });
+        Self {
+            texture,
+            view,
+            sampler,
+        }
+    }
+}
+
+#[inline]
+fn px_hash(x: u32, y: u32, tile_id: u32, salt: u32) -> u32 {
+    let mut h = x
+        .wrapping_mul(0x1657_4B0D)
+        ^ y.wrapping_mul(0x27D4_EB2D)
+        ^ tile_id.wrapping_mul(0x9E37_79B1)
+        ^ salt.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297A_2D39);
+    h ^= h >> 15;
+    h % 1000
+}
+
+#[inline]
+fn to_rgba(rgb: [f32; 3]) -> [u8; 4] {
+    [
+        (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        255,
+    ]
+}
+
+#[inline]
+fn shade(rgb: [f32; 3], factor: f32) -> [u8; 4] {
+    to_rgba([rgb[0] * factor, rgb[1] * factor, rgb[2] * factor])
+}
+
+fn paint_tile(atlas: &mut [u8], tile_index: u8, f: impl Fn(u32, u32) -> [u8; 4]) {
+    let col = tile_index as u32 % tile::ATLAS_COLS;
+    let row = tile_index as u32 / tile::ATLAS_COLS;
+    for y in 0..tile::TILE_PX {
+        for x in 0..tile::TILE_PX {
+            let pixel = f(x, y);
+            let ax = col * tile::TILE_PX + x;
+            let ay = row * tile::TILE_PX + y;
+            let index = ((ay * tile::ATLAS_WIDTH + ax) * 4) as usize;
+            atlas[index..index + 4].copy_from_slice(&pixel);
+        }
+    }
+}
+
+fn dirt_color(x: u32, y: u32, tile_id: u32) -> [u8; 4] {
+    let base = [0.47, 0.33, 0.21];
+    let n = px_hash(x, y, tile_id, 1);
+    let factor = if n < 150 {
+        0.80
+    } else if n > 840 {
+        1.17
+    } else if (420..450).contains(&n) {
+        0.92
+    } else {
+        1.0
+    };
+    shade(base, factor)
+}
+
+fn grass_top_color(x: u32, y: u32, tile_id: u32) -> [u8; 4] {
+    let base = [0.33, 0.58, 0.22];
+    let n = px_hash(x, y, tile_id, 2);
+    let factor = if n < 160 {
+        0.82
+    } else if n > 830 {
+        1.18
+    } else {
+        1.0
+    };
+    shade(base, factor)
+}
+
+fn stone_color(x: u32, y: u32, tile_id: u32) -> [u8; 4] {
+    let base = [0.50, 0.51, 0.54];
+    let n = px_hash(x, y, tile_id, 3);
+    let strata = if (y + px_hash(x / 3, y, tile_id, 9) / 400) % 5 == 0 { 0.93 } else { 1.0 };
+    let factor = if n < 110 {
+        0.78
+    } else if n > 860 {
+        1.12
+    } else {
+        1.0
+    };
+    shade(base, factor * strata)
+}
+
+/// Génère l'atlas complet (128×128, RGBA8) : tuiles de blocs, personnage, créatures, contour.
+pub fn generate_atlas() -> Vec<u8> {
+    // Fond opaque : les tuiles inutilisées restent neutres et ne percent jamais l'alpha.
+    let mut atlas = vec![0u8; (tile::ATLAS_WIDTH * tile::ATLAS_HEIGHT * 4) as usize];
+    for pixel in atlas.chunks_exact_mut(4) {
+        pixel[0] = 30;
+        pixel[1] = 30;
+        pixel[2] = 34;
+        pixel[3] = 255;
+    }
+    use tile::*;
+
+    // --- Blocs ---
+    paint_tile(&mut atlas, GRASS_TOP, |x, y| grass_top_color(x, y, GRASS_TOP as u32));
+    paint_tile(&mut atlas, GRASS_SIDE, |x, y| {
+        let edge = 3 + (px_hash(x, 0, GRASS_SIDE as u32, 4) % 3) as u32;
+        if y <= edge {
+            let base = [0.33, 0.58, 0.22];
+            let n = px_hash(x, y, GRASS_SIDE as u32, 2);
+            shade(base, if n < 160 { 0.82 } else { 1.05 })
+        } else if y == edge + 1 {
+            shade([0.36, 0.27, 0.17], 0.9)
+        } else {
+            dirt_color(x, y, GRASS_SIDE as u32)
+        }
+    });
+    paint_tile(&mut atlas, DIRT, |x, y| dirt_color(x, y, DIRT as u32));
+    paint_tile(&mut atlas, STONE, |x, y| stone_color(x, y, STONE as u32));
+    paint_tile(&mut atlas, SAND, |x, y| {
+        let base = [0.85, 0.77, 0.55];
+        let n = px_hash(x, y, SAND as u32, 5);
+        shade(base, if n < 140 { 0.93 } else if n > 870 { 1.07 } else { 1.0 })
+    });
+    paint_tile(&mut atlas, LOG_SIDE, |x, y| {
+        let base = [0.40, 0.27, 0.16];
+        let streak = (x + px_hash(x, y / 5, LOG_SIDE as u32, 6) % 3) % 4;
+        let n = px_hash(x, y, LOG_SIDE as u32, 7);
+        let factor = if streak == 0 { 0.78 } else if n > 820 { 1.14 } else { 1.0 };
+        shade(base, factor)
+    });
+    paint_tile(&mut atlas, LOG_TOP, |x, y| {
+        let dx = (x as i32 - 7).unsigned_abs();
+        let dy = (y as i32 - 7).unsigned_abs();
+        let ring = dx.max(dy);
+        if ring > 6 {
+            shade([0.36, 0.24, 0.14], 0.95)
+        } else if (ring / 2) % 2 == 0 {
+            shade([0.70, 0.55, 0.34], 1.0 + px_hash(x, y, LOG_TOP as u32, 8) as f32 * 0.0002)
+        } else {
+            shade([0.55, 0.41, 0.24], 1.0)
+        }
+    });
+    paint_tile(&mut atlas, LEAVES, |x, y| {
+        let base = [0.21, 0.45, 0.18];
+        let n = px_hash(x, y, LEAVES as u32, 10);
+        let factor = if n < 230 {
+            0.72
+        } else if n > 790 {
+            1.32
+        } else {
+            1.0
+        };
+        shade(base, factor)
+    });
+    paint_tile(&mut atlas, PLANKS, |x, y| {
+        let board = y / 4;
+        let seam_row = y % 4 == 3;
+        let seam_col = x == (board * 5 + 3) % 16;
+        let n = px_hash(x, y, PLANKS as u32, 11);
+        if seam_row || seam_col {
+            shade([0.35, 0.24, 0.13], 0.95)
+        } else {
+            let base = [0.66, 0.49, 0.29];
+            shade(base, if n < 160 { 0.90 } else if n > 850 { 1.10 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, TABLE_TOP, |x, y| {
+        let border = x == 0 || y == 0 || x == 15 || y == 15;
+        let inner_frame = (4..=11).contains(&x)
+            && (4..=11).contains(&y)
+            && (x == 4 || x == 11 || y == 4 || y == 11);
+        let cross = (x == 7 || x == 8) && (5..=10).contains(&y)
+            || (y == 7 || y == 8) && (5..=10).contains(&x);
+        let nail = matches!((x, y), (2, 2) | (13, 2) | (2, 13) | (13, 13));
+        let n = px_hash(x, y, TABLE_TOP as u32, 12);
+        if border || nail {
+            shade([0.28, 0.19, 0.10], 1.0)
+        } else if inner_frame {
+            shade([0.48, 0.34, 0.18], 1.0)
+        } else if cross {
+            shade([0.82, 0.70, 0.48], 1.0)
+        } else {
+            shade([0.64, 0.47, 0.27], if n < 160 { 0.92 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, TABLE_SIDE, |x, y| {
+        let top_band = y < 2;
+        let handle = (7..=8).contains(&x) && (5..=13).contains(&y);
+        let head = (4..=11).contains(&x) && (5..=7).contains(&y);
+        let seam = y == 11;
+        let n = px_hash(x, y, TABLE_SIDE as u32, 13);
+        if top_band {
+            shade([0.35, 0.24, 0.13], 1.0)
+        } else if head {
+            shade([0.55, 0.56, 0.60], if y == 5 { 1.15 } else { 0.95 })
+        } else if handle {
+            shade([0.30, 0.20, 0.11], 1.0)
+        } else if seam {
+            shade([0.38, 0.27, 0.15], 1.0)
+        } else {
+            shade([0.60, 0.44, 0.25], if n < 170 { 0.90 } else if n > 850 { 1.08 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, BEDROCK, |x, y| {
+        let n = px_hash(x, y, BEDROCK as u32, 14);
+        let base = [0.19, 0.19, 0.22];
+        let factor = if n < 300 {
+            0.55
+        } else if n > 800 {
+            1.6
+        } else {
+            1.0
+        };
+        shade(base, factor)
+    });
+
+    // --- Personnage ---
+    paint_tile(&mut atlas, SKIN, |x, y| {
+        let n = px_hash(x, y, SKIN as u32, 20);
+        let base = [0.84, 0.64, 0.48];
+        shade(base, if n < 120 { 0.95 } else if n > 900 { 1.04 } else { 1.0 })
+    });
+    paint_tile(&mut atlas, HAIR, |x, y| {
+        let n = px_hash(x, y / 2, HAIR as u32, 21);
+        let base = [0.26, 0.17, 0.10];
+        shade(base, if n > 700 { 1.35 } else if n < 200 { 0.8 } else { 1.0 })
+    });
+    paint_tile(&mut atlas, TUNIC, |x, y| {
+        let trim = y == 0 || y == 1 || y == 14 || y == 15;
+        let belt = y == 10 || y == 11;
+        let n = px_hash(x, y, TUNIC as u32, 22);
+        if trim {
+            shade([0.80, 0.66, 0.32], if n < 200 { 0.9 } else { 1.0 })
+        } else if belt {
+            shade([0.32, 0.22, 0.14], 1.0)
+        } else {
+            shade([0.15, 0.42, 0.50], if n < 180 { 0.88 } else { 1.03 })
+        }
+    });
+    paint_tile(&mut atlas, SCARF, |x, y| {
+        let stripe = (x + y) % 5 < 2;
+        let n = px_hash(x, y, SCARF as u32, 23);
+        if stripe {
+            shade([0.58, 0.20, 0.12], 1.0)
+        } else {
+            shade([0.82, 0.36, 0.16], if n < 150 { 0.9 } else { 1.05 })
+        }
+    });
+    paint_tile(&mut atlas, TROUSERS, |x, y| {
+        let n = px_hash(x, y, TROUSERS as u32, 24);
+        shade([0.31, 0.27, 0.23], if n < 170 { 0.88 } else if n > 880 { 1.10 } else { 1.0 })
+    });
+    paint_tile(&mut atlas, BOOTS, |x, y| {
+        let sole = y >= 13;
+        let n = px_hash(x, y, BOOTS as u32, 25);
+        if sole {
+            shade([0.10, 0.08, 0.07], 1.0)
+        } else {
+            shade([0.26, 0.18, 0.12], if n < 160 { 0.85 } else { 1.05 })
+        }
+    });
+    paint_tile(&mut atlas, EYE_DARK, |x, y| {
+        if (x, y) == (5, 5) {
+            [245, 245, 250, 255]
+        } else {
+            to_rgba([0.07, 0.08, 0.11])
+        }
+    });
+
+    // --- Sylvain (paisible) ---
+    paint_tile(&mut atlas, FUR_CREAM, |x, y| {
+        let n = px_hash(x, y, FUR_CREAM as u32, 30);
+        let base = [0.87, 0.82, 0.70];
+        shade(base, if n < 180 { 0.92 } else if n > 860 { 1.05 } else { 1.0 })
+    });
+    paint_tile(&mut atlas, FUR_RUSSET, |x, y| {
+        let n = px_hash(x, y / 2, FUR_RUSSET as u32, 31);
+        let base = [0.60, 0.36, 0.19];
+        shade(base, if n < 200 { 0.80 } else if n > 800 { 1.18 } else { 1.0 })
+    });
+    paint_tile(&mut atlas, HOOF, |x, y| {
+        let n = px_hash(x, y, HOOF as u32, 32);
+        shade([0.19, 0.15, 0.13], if n > 850 { 1.3 } else { 1.0 })
+    });
+    paint_tile(&mut atlas, ANTLER, |x, y| {
+        let n = px_hash(x, y, ANTLER as u32, 33);
+        shade([0.74, 0.66, 0.50], if n < 200 { 0.9 } else { 1.0 })
+    });
+
+    // --- Roncier (hostile) ---
+    paint_tile(&mut atlas, THORN_DARK, |x, y| {
+        let n = px_hash(x, y, THORN_DARK as u32, 40);
+        let streak = px_hash(x / 2, y, THORN_DARK as u32, 41) > 720;
+        if streak {
+            shade([0.30, 0.16, 0.38], 1.0)
+        } else {
+            shade([0.18, 0.10, 0.25], if n < 220 { 0.78 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, THORN_RED, |x, y| {
+        let tip = y < 4;
+        let n = px_hash(x, y, THORN_RED as u32, 42);
+        if tip {
+            shade([0.88, 0.30, 0.22], 1.0)
+        } else {
+            shade([0.62, 0.12, 0.20], if n < 200 { 0.82 } else { 1.08 })
+        }
+    });
+    paint_tile(&mut atlas, EMBER, |x, y| {
+        let dx = x as i32 - 8;
+        let dy = y as i32 - 8;
+        if dx * dx + dy * dy < 20 {
+            [255, 214, 110, 255]
+        } else {
+            to_rgba([0.98, 0.55, 0.12])
+        }
+    });
+    paint_tile(&mut atlas, CLAW, |x, y| {
+        let n = px_hash(x, y, CLAW as u32, 43);
+        shade([0.15, 0.12, 0.11], if n > 800 { 1.6 } else { 1.0 })
+    });
+
+    // --- Contour de sélection ---
+    paint_tile(&mut atlas, OUTLINE, |x, y| {
+        let n = px_hash(x, y, OUTLINE as u32, 50);
+        shade([0.06, 0.05, 0.08], if n > 700 { 1.3 } else { 1.0 })
+    });
+
+    atlas
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn atlas_has_expected_dimensions() {
+        let atlas = generate_atlas();
+        assert_eq!(atlas.len(), 128 * 128 * 4);
+        assert!(atlas.chunks_exact(4).all(|p| p[3] == 255), "toutes les tuiles sont opaques");
+    }
+
+    #[test]
+    fn tiles_are_visually_distinct() {
+        let atlas = generate_atlas();
+        let tile_bytes = |index: u8| -> Vec<u8> {
+            let col = index as u32 % 8;
+            let row = index as u32 / 8;
+            let mut out = Vec::with_capacity(16 * 16 * 4);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let ax = col * 16 + x;
+                    let ay = row * 16 + y;
+                    let i = ((ay * 128 + ax) * 4) as usize;
+                    out.extend_from_slice(&atlas[i..i + 4]);
+                }
+            }
+            out
+        };
+        let mut unique = HashSet::new();
+        for index in 0..28u8 {
+            unique.insert(tile_bytes(index));
+        }
+        assert_eq!(unique.len(), 28, "chaque tuile doit être unique");
+    }
+
+    #[test]
+    fn dirt_tile_is_brown_and_grass_top_is_green() {
+        let atlas = generate_atlas();
+        let sample = |tile_index: u8| -> [u8; 4] {
+            let col = tile_index as u32 % 8;
+            let row = tile_index as u32 / 8;
+            let i = (((row * 16 + 5) * 128 + (col * 16 + 5)) * 4) as usize;
+            [atlas[i], atlas[i + 1], atlas[i + 2], atlas[i + 3]]
+        };
+        let dirt = sample(tile::DIRT);
+        assert!(dirt[0] > dirt[1] && dirt[1] > dirt[2], "terre brune : {dirt:?}");
+        let grass = sample(tile::GRASS_TOP);
+        assert!(grass[1] > grass[0] && grass[1] > grass[2], "herbe verte : {grass:?}");
+    }
+}

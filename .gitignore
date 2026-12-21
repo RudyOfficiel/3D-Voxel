@@ -1,0 +1,39 @@
+# --- Rust / Cargo ---
+/target/
+**/*.rs.bk
+*.pdb
+
+# --- Environnements de développement ---
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+.idea/
+*.swp
+*.swo
+*~
+
+# --- Système (Windows / macOS / Linux) ---
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# --- Données locales du jeu ---
+# Sauvegardes, configuration et journaux générés à l'exécution.
+/saves/
+/screenshots/
+aube_config.toml
+*.log
+
+# --- Secrets ---
+.env
+.env.*
+*.pem
+*.key
+
+# --- Fichiers temporaires ---
+*.tmp
+*.bak

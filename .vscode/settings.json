@@ -1,0 +1,13 @@
+{
+  "rust-analyzer.cargo.features": "all",
+  "rust-analyzer.check.command": "clippy",
+  "editor.formatOnSave": true,
+  "files.eol": "\n",
+  "files.exclude": {
+    "target": true
+  },
+  "search.exclude": {
+    "target": true,
+    "saves": true
+  }
+}

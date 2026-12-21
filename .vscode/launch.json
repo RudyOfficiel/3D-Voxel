@@ -1,0 +1,29 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Aubelande (debug)",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--package", "aube-game", "--bin", "aubelande"]
+      },
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_LOG": "info,aube_engine=debug,aube_game=debug"
+      }
+    },
+    {
+      "name": "Aubelande (release)",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--release", "--package", "aube-game", "--bin", "aubelande"]
+      },
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_LOG": "info"
+      }
+    }
+  ]
+}

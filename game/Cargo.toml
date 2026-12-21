@@ -1,0 +1,22 @@
+[package]
+name = "aube-game"
+description = "Aubelande : jeu d'exploration, de survie et de construction sur Aube Engine."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "aubelande"
+path = "src/main.rs"
+
+[dependencies]
+aube-engine.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+egui.workspace = true
