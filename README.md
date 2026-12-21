@@ -119,7 +119,7 @@ Dernière exécution dans l'environnement de développement (conteneur Linux, sa
 
 | Commande | Résultat |
 | --- | --- |
-| `cargo test --workspace --features aube-engine/noop` | 84 tests moteur + 2 tests noop + 54 tests jeu : **140 réussis, 0 échec** |
+| `cargo test --workspace --features aube-engine/noop` | 84 tests moteur + 2 tests noop + 60 tests jeu : **146 réussis, 0 échec** |
 | `cargo build --release -p aube-game` | binaire `target/release/astralith` produit (Linux) |
 | `cargo clippy --workspace --all-targets --features aube-engine/noop` | 0 erreur (avertissements de style déjà présents) |
 
