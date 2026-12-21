@@ -29,7 +29,9 @@ use aube_engine::world::World;
 
 use crate::crafting::RECIPES;
 use crate::gameplay::creature::AttackEvent;
-use crate::gameplay::{build_creature_mesh, load_game, save_game, Creatures};
+use crate::gameplay::{
+    build_creature_mesh, build_drop_mesh, load_game, save_game, Creatures, Drops,
+};
 use crate::inventory::{HOTBAR_SIZE, ItemId};
 use crate::player::model::build_player_mesh;
 use crate::player::Player;
@@ -84,6 +86,8 @@ struct Session {
     player: Player,
     camera: ThirdPersonCamera,
     creatures: Creatures,
+    /// Objets tombés au sol (inventaire lâché à la mort).
+    drops: Drops,
     paused: bool,
     inventory_open: bool,
     near_workbench: bool,
@@ -105,6 +109,7 @@ impl Session {
             player,
             camera: ThirdPersonCamera::new(),
             creatures,
+            drops: Drops::new(),
             paused: false,
             inventory_open: false,
             near_workbench: false,
@@ -119,7 +124,7 @@ impl Session {
 
     /// Vrai si la simulation et les commandes de jeu sont actives.
     fn input_locked(&self) -> bool {
-        !self.paused && !self.inventory_open
+        !self.paused && !self.inventory_open && !self.player.is_dead()
     }
 
     fn set_toast(&mut self, text: impl Into<String>) {
@@ -276,6 +281,21 @@ impl GameApp {
 
     /// Gère les touches de jeu (hors saisie de texte egui).
     fn handle_key(&mut self, code: KeyCode) {
+        // Mort : seules Entrée et Espace relancent la partie ; Échap et E sont ignorés.
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.player.is_dead())
+        {
+            if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) {
+                if let Some(session) = self.session.as_mut() {
+                    respawn_player(session);
+                }
+                self.set_cursor_locked(true);
+                self.input.clear();
+            }
+            return;
+        }
         match code {
             KeyCode::F11 => {
                 if let Some(window) = &self.window {
@@ -341,6 +361,7 @@ impl GameApp {
         };
 
         // --- 1. Simulation, interactions et streaming des chunks ---
+        let mut unlock_cursor = false;
         if let Some(session) = self.session.as_mut() {
             if let Some((_, remaining)) = session.toast.as_mut() {
                 *remaining -= dt;
@@ -384,17 +405,31 @@ impl GameApp {
                     !session.player.is_dead(),
                 );
                 apply_attacks(session, &attacks);
+                let alive = !session.player.is_dead();
 
                 let anchor = session.player.eye_anchor();
                 let pose = session.camera.update(dt, anchor, &session.world);
 
-                for (index, key) in HOTBAR_KEYS.iter().enumerate() {
-                    if self.input.was_key_pressed(*key) {
-                        session.player.selected = index;
+                if alive {
+                    for (index, key) in HOTBAR_KEYS.iter().enumerate() {
+                        if self.input.was_key_pressed(*key) {
+                            session.player.selected = index;
+                        }
                     }
+
+                    handle_interactions(session, pose, &self.input, dt);
                 }
 
-                handle_interactions(session, pose, &self.input, dt);
+                // Objets au sol : chute, repos, puis ramassage par le joueur vivant.
+                session.drops.update(dt, &session.world);
+                if alive {
+                    let gained = session
+                        .drops
+                        .collect(&mut session.player.inventory, session.player.position);
+                    if !gained.is_empty() {
+                        session.set_toast(format!("Récupéré : {}", describe_gains(&gained)));
+                    }
+                }
 
                 let center = feet_center(session.player.position);
                 let streamed = session.world.update_streaming(center, 3);
@@ -410,7 +445,15 @@ impl GameApp {
                 let anchor = session.player.eye_anchor();
                 let pose = session.camera.update(0.0, anchor, &session.world);
                 session.mining = None;
+                if session.player.is_dead() {
+                    // Pendant l'écran de mort, les objets lâchés finissent de tomber.
+                    session.drops.update(dt, &session.world);
+                }
                 session.last_pose = Some(pose);
+            }
+            // À la mort (ou en chargeant une partie morte), on libère la souris pour l'écran de mort.
+            if self.cursor_locked && session.player.is_dead() {
+                unlock_cursor = true;
             }
         } else if self.menu_world.is_none() {
             // Prépare le décor 3D du menu principal.
@@ -419,6 +462,10 @@ impl GameApp {
             let mut world = build_menu_world();
             upload_dirty_meshes(renderer, &mut world);
             self.menu_world = Some(world);
+        }
+        if unlock_cursor {
+            self.set_cursor_locked(false);
+            self.input.clear();
         }
 
         // --- 2. Maillage des entités et caméra ---
@@ -439,6 +486,11 @@ impl GameApp {
             for creature in session.creatures.list() {
                 if creature.position.distance(session.player.position) < 64.0 {
                     build_creature_mesh(&mut entity_mesh, creature, elapsed);
+                }
+            }
+            for drop in session.drops.list() {
+                if drop.position.distance(session.player.position) < 64.0 {
+                    build_drop_mesh(&mut entity_mesh, drop, elapsed);
                 }
             }
             let fog_end = (session.world.chunk_radius() as f32 * 16.0 - 2.0).max(24.0);
@@ -473,6 +525,7 @@ impl GameApp {
         let mut menu_action = ui::MenuAction::default();
         let mut pause_action = ui::PauseAction::default();
         let mut inventory_action = ui::InventoryAction::default();
+        let mut death_action = ui::DeathAction::default();
         let mut ui_frame = {
             let egui_host = self.egui.as_mut().expect("egui");
             let saves = &self.worlds;
@@ -505,7 +558,9 @@ impl GameApp {
                             message: session.save_status.as_ref().map(|(text, _)| text.as_str()),
                         };
                         ui::hud(ctx, atlas_ui, &session.player, &info);
-                        if session.paused {
+                        if session.player.is_dead() {
+                            death_action = ui::death_screen(ctx, session.drops.len());
+                        } else if session.paused {
                             let status = session.save_status.as_ref().map(|(text, _)| text.as_str());
                             pause_action = ui::pause_menu(
                                 ctx,
@@ -553,6 +608,10 @@ impl GameApp {
                 let mut to_menu = false;
                 let mut crafted: Option<usize> = None;
                 if let Some(session) = self.session.as_mut() {
+                    if death_action.respawn && session.player.is_dead() {
+                        respawn_player(session);
+                        lock_after = Some(true);
+                    }
                     if pause_action.resume {
                         session.paused = false;
                         lock_after = Some(true);
@@ -834,21 +893,48 @@ fn save_session(session: &mut Session, saves: &SaveManager) {
 
 /// Applique les attaques reçues pendant la trame.
 ///
-/// Un coup non létal ne fait que retirer des points de vie. Le joueur ne réapparaît
-/// au point de spawn que lorsque sa santé atteint zéro. Renvoie vrai dans ce cas.
+/// Un coup non létal ne fait que retirer des points de vie. Quand la santé atteint zéro,
+/// le joueur meurt sur place : tout son inventaire tombe au sol autour de lui et l'écran
+/// de mort prend le relais. Renvoie vrai si le joueur vient de mourir.
 fn apply_attacks(session: &mut Session, attacks: &[AttackEvent]) -> bool {
     for attack in attacks {
         session.player.take_damage(attack.damage, attack.from);
     }
     if session.player.is_dead() {
-        let spawn = session.world.spawn_point();
-        session.player.respawn(spawn);
-        session.camera.yaw = 0.0;
-        session.set_toast("Vous vous réveillez à l'orée de la forêt…");
+        session
+            .drops
+            .scatter_inventory(session.player.position, &mut session.player.inventory);
+        session.mining = None;
+        session.target_outline = None;
         true
     } else {
         false
     }
+}
+
+/// Fait réapparaître le joueur au point de spawn, en pleine santé (bouton de l'écran de mort).
+fn respawn_player(session: &mut Session) {
+    let spawn = session.world.spawn_point();
+    session.player.respawn(spawn);
+    session.camera.yaw = 0.0;
+    session.set_toast("Vous vous réveillez à l'orée de la forêt…");
+}
+
+/// Texte lisible des objets ramassés, regroupés par objet : « Terre ×12, Planches ×4 ».
+fn describe_gains(gains: &[(ItemId, u32)]) -> String {
+    let mut totals: Vec<(ItemId, u32)> = Vec::new();
+    for &(item, count) in gains {
+        if let Some(entry) = totals.iter_mut().find(|(id, _)| *id == item) {
+            entry.1 += count;
+        } else {
+            totals.push((item, count));
+        }
+    }
+    totals
+        .iter()
+        .map(|(item, count)| format!("{} ×{}", item.display_name(), count))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Recalcule la proximité d'un établi après un déplacement, une pose, une casse,
@@ -1062,28 +1148,32 @@ mod tests {
     }
 
     #[test]
-    fn non_lethal_hit_keeps_the_player_in_place_and_only_death_respawns() {
+    fn non_lethal_hit_keeps_inventory_and_lethal_hit_drops_it_on_the_ground() {
         let mut session = test_session();
         let spawn = session.world.spawn_point();
         let spot = spawn + Vec3::new(1.5, 0.0, 0.0);
         session.player.position = spot;
         session.camera.yaw = 0.9;
+        session.player.inventory.add_item(ItemId::Dirt, 12);
+        session.player.inventory.add_item(ItemId::StoneAxe, 1);
         let attack = AttackEvent {
             damage: 2.0,
             from: spot + Vec3::new(1.0, 0.0, 0.0),
         };
 
-        // Un coup non létal (2 dégâts sur 10) ne téléporte pas le joueur au spawn.
+        // Un coup non létal (2 dégâts sur 10) ne téléporte pas le joueur et garde son inventaire.
         assert!(!apply_attacks(&mut session, &[attack]));
         assert_eq!(session.player.health, MAX_HEALTH - 2.0);
         assert_eq!(session.player.position, spot);
         assert_eq!(session.camera.yaw, 0.9);
+        assert!(!session.player.is_dead());
+        assert_eq!(session.player.inventory.count_item(ItemId::Dirt), 12);
+        assert!(session.drops.is_empty());
         assert!(session.toast.is_none());
 
         // Pendant l'invulnérabilité, le coup suivant est ignoré.
         assert!(!apply_attacks(&mut session, &[attack]));
         assert_eq!(session.player.health, MAX_HEALTH - 2.0);
-        assert_eq!(session.player.position, spot);
 
         // Après l'invulnérabilité, le coup suivant retire bien des points de vie.
         session.player.invulnerable = 0.0;
@@ -1091,16 +1181,80 @@ mod tests {
         assert_eq!(session.player.health, MAX_HEALTH - 4.0);
         assert_eq!(session.player.position, spot);
 
-        // Seul un coup qui amène la santé à zéro déclenche la réapparition.
+        // Coup létal : le joueur meurt sur place et tout son inventaire tombe autour de lui.
         session.player.invulnerable = 0.0;
         session.player.health = 1.0;
         assert!(apply_attacks(&mut session, &[attack]));
+        assert!(session.player.is_dead());
+        assert_eq!(session.player.position, spot, "pas de téléportation immédiate");
+        assert_eq!(session.camera.yaw, 0.9);
+        assert!(session
+            .player
+            .inventory
+            .slots()
+            .iter()
+            .all(|slot| slot.is_none()));
+        assert_eq!(session.drops.len(), 2);
+        let dropped: Vec<(ItemId, u32)> = session
+            .drops
+            .list()
+            .iter()
+            .map(|drop| (drop.item, drop.count))
+            .collect();
+        assert!(dropped.contains(&(ItemId::Dirt, 12)));
+        assert!(dropped.contains(&(ItemId::StoneAxe, 1)));
+        for drop in session.drops.list() {
+            assert!(
+                drop.position.distance(spot) < 1.5,
+                "les objets tombent autour du joueur : {:?}",
+                drop.position
+            );
+        }
+
+        // Le bouton « Réapparaître » ramène au spawn, en pleine santé ; les objets restent au sol.
+        respawn_player(&mut session);
+        assert!(!session.player.is_dead());
         assert_eq!(session.player.position, spawn);
         assert_eq!(session.player.health, MAX_HEALTH);
-        assert!(!session.player.is_dead());
         assert_eq!(session.camera.yaw, 0.0);
         let (toast, _) = session.toast.as_ref().expect("message de réveil");
         assert!(toast.contains("réveillez"), "message : {toast}");
+        assert_eq!(session.drops.len(), 2);
+    }
+
+    #[test]
+    fn inventory_dropped_at_death_can_be_picked_up_again() {
+        let mut session = test_session();
+        let spawn = session.world.spawn_point();
+        session.player.position = spawn;
+        session.player.inventory.add_item(ItemId::Planks, 8);
+        session.player.inventory.add_item(ItemId::Dirt, 5);
+        session.player.inventory.add_item(ItemId::StoneSword, 1);
+        let attack = AttackEvent {
+            damage: 99.0,
+            from: spawn + Vec3::new(1.0, 0.0, 0.0),
+        };
+        assert!(apply_attacks(&mut session, &[attack]));
+        assert!(session.player.is_dead());
+        assert_eq!(session.drops.len(), 3);
+        assert_eq!(session.player.inventory.count_item(ItemId::Planks), 0);
+
+        // Le joueur réapparaît : les objets finissent de tomber et sont ramassés à portée.
+        respawn_player(&mut session);
+        for _ in 0..90 {
+            session.drops.update(1.0 / 60.0, &session.world);
+        }
+        let gained = session
+            .drops
+            .collect(&mut session.player.inventory, session.player.position);
+        let message = describe_gains(&gained);
+        assert!(message.contains("Planches ×8"), "message : {message}");
+        assert!(message.contains("Terre ×5"), "message : {message}");
+        assert!(message.contains("Épée en pierre ×1"), "message : {message}");
+        assert!(session.drops.is_empty());
+        assert_eq!(session.player.inventory.count_item(ItemId::Planks), 8);
+        assert_eq!(session.player.inventory.count_item(ItemId::Dirt), 5);
+        assert_eq!(session.player.inventory.count_item(ItemId::StoneSword), 1);
     }
 
     /// Joueur en l'air, regardant vers -Z, avec un couloir dégagé devant et derrière la caméra.

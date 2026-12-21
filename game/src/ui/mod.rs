@@ -44,6 +44,12 @@ pub struct InventoryAction {
     pub close: bool,
 }
 
+/// Actions demandées depuis l'écran de mort.
+#[derive(Debug, Default)]
+pub struct DeathAction {
+    pub respawn: bool,
+}
+
 /// Informations affichées par le HUD.
 pub struct HudInfo<'a> {
     pub world_name: &'a str,
@@ -81,7 +87,31 @@ fn draw_item_icon(painter: &egui::Painter, atlas: TextureId, item: ItemId, rect:
     );
 }
 
-/// Menu principal : nouveau monde, reprise d'une sauvegarde, aide et sortie.
+/// Remplit un rectangle avec un dégradé horizontal continu (couleur à gauche → couleur à droite).
+fn paint_horizontal_gradient(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left);
+    mesh.colored_vertex(rect.right_top(), right);
+    mesh.colored_vertex(rect.right_bottom(), right);
+    mesh.colored_vertex(rect.left_bottom(), left);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Remplit un rectangle avec un dégradé vertical continu (couleur en haut → couleur en bas).
+fn paint_vertical_gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Menu principal : décor 3D en fond, titre, nouvelle partie, sauvegardes et sortie.
 pub fn main_menu(
     ctx: &egui::Context,
     saves: &[WorldSummary],
@@ -91,132 +121,179 @@ pub fn main_menu(
     let mut action = MenuAction::default();
     let content = ctx.content_rect();
 
-    // Voile sombre pour garder le texte lisible sur le décor 3D.
+    // Voile dégradé : sombre à gauche (lisibilité du panneau), clair à droite (le décor reste visible).
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
         egui::Id::unique("aube_menu_backdrop"),
     ));
-    painter.rect_filled(
+    paint_horizontal_gradient(
+        &painter,
         content,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(8, 11, 20, 70),
+        Color32::from_rgba_unmultiplied(7, 10, 18, 215),
+        Color32::from_rgba_unmultiplied(7, 10, 18, 18),
     );
-    let lower = Rect::from_min_max(
-        Pos2::new(content.left(), content.top() + content.height() * 0.45),
-        content.max,
+    // Dégradés haut et bas pour encadrer le décor sans bord net.
+    paint_vertical_gradient(
+        &painter,
+        Rect::from_min_max(content.min, Pos2::new(content.right(), content.top() + 90.0)),
+        Color32::from_rgba_unmultiplied(6, 9, 16, 140),
+        Color32::from_rgba_unmultiplied(6, 9, 16, 0),
     );
-    painter.rect_filled(
-        lower,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(8, 11, 20, 130),
+    paint_vertical_gradient(
+        &painter,
+        Rect::from_min_max(
+            Pos2::new(content.left(), content.bottom() - 120.0),
+            content.max,
+        ),
+        Color32::from_rgba_unmultiplied(6, 9, 16, 0),
+        Color32::from_rgba_unmultiplied(6, 9, 16, 200),
     );
 
+    let panel_x = (content.width() * 0.055).clamp(24.0, 72.0);
     egui::Area::new(egui::Id::unique("aube_main_menu"))
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .anchor(Align2::LEFT_CENTER, [panel_x, -6.0])
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             Frame::NONE
-                .fill(PANEL)
+                .fill(Color32::from_rgba_unmultiplied(14, 18, 28, 238))
                 .inner_margin(Margin::same(30))
-                .corner_radius(CornerRadius::same(18))
+                .corner_radius(CornerRadius::same(20))
                 .stroke(Stroke::new(1.5, GOLD))
                 .show(ui, |ui| {
-                    ui.set_width(430.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("AUBELANDE").size(48.0).strong().color(GOLD));
-                        ui.label(
-                            RichText::new(format!("Aube Engine · prototype v{version}"))
-                                .size(14.0)
-                                .color(MUTED),
-                        );
-                        ui.add_space(22.0);
+                    ui.set_width(420.0);
+                    ui.label(
+                        RichText::new("AUBE ENGINE  ·  PROTOTYPE")
+                            .size(12.0)
+                            .strong()
+                            .color(GOLD),
+                    );
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("AUBELANDE").size(56.0).strong().color(GOLD));
+                    ui.label(
+                        RichText::new("Explorez, construisez et survivez dans les Terres de l'Aube.")
+                            .size(14.5)
+                            .color(TEXT),
+                    );
+                    ui.add_space(14.0);
+                    let (line, _) = ui.allocate_exact_size(vec2(420.0, 2.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        line,
+                        CornerRadius::same(1),
+                        Color32::from_rgba_unmultiplied(236, 190, 104, 90),
+                    );
+                    ui.add_space(16.0);
 
-                        let primary = egui::Button::new(
-                            RichText::new("Nouvelle partie")
-                                .size(19.0)
-                                .strong()
-                                .color(Color32::from_rgb(24, 20, 12)),
-                        )
-                        .fill(GOLD)
-                        .corner_radius(10)
-                        .min_size(vec2(360.0, 46.0));
-                        if ui.add(primary).clicked() {
-                            action.start_new = true;
-                        }
-                        ui.add_space(12.0);
+                    let primary = egui::Button::new(
+                        RichText::new("Nouvelle partie")
+                            .size(19.0)
+                            .strong()
+                            .color(Color32::from_rgb(24, 20, 12)),
+                    )
+                    .fill(GOLD)
+                    .corner_radius(10)
+                    .min_size(vec2(420.0, 48.0));
+                    if ui.add(primary).clicked() {
+                        action.start_new = true;
+                    }
+                    ui.add_space(16.0);
 
-                        if saves.is_empty() {
-                            ui.label(
-                                RichText::new("Aucune sauvegarde pour l'instant")
-                                    .size(15.0)
-                                    .color(MUTED),
-                            );
-                            ui.add_space(8.0);
-                        } else {
-                            ui.label(RichText::new("Continuer").size(15.0).strong().color(TEXT));
-                            ui.add_space(4.0);
-                            for save in saves.iter().take(4) {
-                                let title = format!(
-                                    "{}  ·  {} blocs modifiés",
-                                    save.name, save.block_count
+                    if saves.is_empty() {
+                        Frame::NONE
+                            .fill(Color32::from_rgb(22, 28, 40))
+                            .inner_margin(Margin::same(14))
+                            .corner_radius(CornerRadius::same(12))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(46, 56, 76)))
+                            .show(ui, |ui| {
+                                ui.set_width(392.0);
+                                ui.label(
+                                    RichText::new("Aucune sauvegarde pour l'instant")
+                                        .size(15.0)
+                                        .strong()
+                                        .color(TEXT),
                                 );
-                                let button = egui::Button::new(
-                                    RichText::new(title).size(16.0).color(TEXT),
-                                )
-                                .fill(Color32::from_rgb(30, 38, 54))
-                                .corner_radius(9)
-                                .min_size(vec2(360.0, 38.0));
-                                let response = ui
-                                    .add(button)
-                                    .on_hover_text(format!("Graine {}", save.seed));
-                                if response.clicked() {
-                                    action.load_world = Some(save.dir_name.clone());
-                                }
-                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Créez votre premier monde pour commencer l'aventure.",
+                                    )
+                                    .size(12.5)
+                                    .color(MUTED),
+                                );
+                            });
+                    } else {
+                        ui.label(RichText::new("CONTINUER").size(12.0).strong().color(MUTED));
+                        ui.add_space(6.0);
+                        for save in saves.iter().take(4) {
+                            let button = egui::Button::new(
+                                RichText::new(save.name.as_str()).size(16.0).strong().color(TEXT),
+                            )
+                            .fill(Color32::from_rgb(28, 36, 52))
+                            .corner_radius(10)
+                            .min_size(vec2(420.0, 44.0));
+                            let response = ui.add(button).on_hover_text(format!(
+                                "Graine {} · {} blocs modifiés",
+                                save.seed, save.block_count
+                            ));
+                            if response.clicked() {
+                                action.load_world = Some(save.dir_name.clone());
                             }
-                            ui.add_space(8.0);
-                        }
-
-                        let quit = egui::Button::new(RichText::new("Quitter").size(16.0).color(TEXT))
-                            .fill(Color32::from_rgb(30, 38, 54))
-                            .corner_radius(9)
-                            .min_size(vec2(360.0, 40.0));
-                        if ui.add(quit).clicked() {
-                            action.quit = true;
-                        }
-
-                        if let Some(message) = message {
-                            ui.add_space(12.0);
                             ui.label(
-                                RichText::new(message)
-                                    .size(13.5)
-                                    .color(Color32::from_rgb(236, 140, 120)),
-                            );
-                        }
-
-                        ui.add_space(18.0);
-                        ui.label(
-                            RichText::new(
-                                "ZQSD / WASD : se déplacer · Souris : caméra · Molette : zoom",
-                            )
-                            .size(12.5)
-                            .color(MUTED),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Clic gauche : casser / attaquer · Clic droit : poser · E : inventaire",
-                            )
-                            .size(12.5)
-                            .color(MUTED),
-                        );
-                        ui.label(
-                            RichText::new("Échap : pause · F11 : plein écran")
-                                .size(12.5)
+                                RichText::new(format!(
+                                    "{} blocs modifiés  ·  graine {}",
+                                    save.block_count, save.seed
+                                ))
+                                .size(11.5)
                                 .color(MUTED),
+                            );
+                            ui.add_space(6.0);
+                        }
+                    }
+                    ui.add_space(12.0);
+
+                    let quit = egui::Button::new(RichText::new("Quitter").size(16.0).color(TEXT))
+                        .fill(Color32::from_rgb(30, 38, 54))
+                        .corner_radius(10)
+                        .min_size(vec2(420.0, 42.0));
+                    if ui.add(quit).clicked() {
+                        action.quit = true;
+                    }
+
+                    if let Some(message) = message {
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(message)
+                                .size(13.5)
+                                .color(Color32::from_rgb(236, 140, 120)),
                         );
-                    });
+                    }
                 });
         });
+
+    // Pied de page : version à gauche, commandes à droite.
+    let footer = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("aube_menu_footer"),
+    ));
+    footer.text(
+        Pos2::new(content.left() + 24.0, content.bottom() - 22.0),
+        Align2::LEFT_BOTTOM,
+        format!("Prototype v{version} · Aube Engine"),
+        FontId::proportional(12.0),
+        Color32::from_rgba_unmultiplied(205, 212, 226, 185),
+    );
+    footer.text(
+        Pos2::new(content.right() - 24.0, content.bottom() - 38.0),
+        Align2::RIGHT_BOTTOM,
+        "ZQSD / WASD : se déplacer · Souris : regarder · Molette : zoomer · Maj : courir · Espace : sauter",
+        FontId::proportional(12.5),
+        Color32::from_rgba_unmultiplied(225, 230, 240, 205),
+    );
+    footer.text(
+        Pos2::new(content.right() - 24.0, content.bottom() - 18.0),
+        Align2::RIGHT_BOTTOM,
+        "Clic gauche : casser / attaquer · Clic droit : poser · E : inventaire · Échap : pause · F11 : plein écran",
+        FontId::proportional(12.5),
+        Color32::from_rgba_unmultiplied(225, 230, 240, 205),
+    );
 
     action
 }
@@ -748,6 +825,79 @@ pub fn pause_menu(
     action
 }
 
+/// Écran de mort : voile sombre, bilan et bouton pour réapparaître.
+pub fn death_screen(ctx: &egui::Context, dropped: usize) -> DeathAction {
+    let mut action = DeathAction::default();
+    let content = ctx.content_rect();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::unique("aube_death_dim"),
+    ));
+    painter.rect_filled(
+        content,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(24, 6, 9, 190),
+    );
+
+    egui::Area::new(egui::Id::unique("aube_death"))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(Color32::from_rgb(22, 13, 17))
+                .inner_margin(Margin::same(28))
+                .corner_radius(CornerRadius::same(18))
+                .stroke(Stroke::new(1.5, Color32::from_rgb(198, 80, 70)))
+                .show(ui, |ui| {
+                    ui.set_width(380.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("VOUS ÊTES MORT")
+                                .size(36.0)
+                                .strong()
+                                .color(Color32::from_rgb(234, 98, 86)),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Vos objets sont tombés au sol, autour de vous.")
+                                .size(14.5)
+                                .color(TEXT),
+                        );
+                        ui.label(
+                            RichText::new(if dropped > 0 {
+                                format!("{dropped} tas d'objets à récupérer après votre réapparition.")
+                            } else {
+                                "Votre inventaire était vide.".to_string()
+                            })
+                            .size(13.0)
+                            .color(MUTED),
+                        );
+                        ui.add_space(20.0);
+                        let respawn = egui::Button::new(
+                            RichText::new("Réapparaître")
+                                .size(18.0)
+                                .strong()
+                                .color(Color32::from_rgb(24, 20, 12)),
+                        )
+                        .fill(GOLD)
+                        .corner_radius(10)
+                        .min_size(vec2(330.0, 46.0));
+                        if ui.add(respawn).clicked() {
+                            action.respawn = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Entrée ou Espace : réapparaître au point de départ")
+                                .size(12.0)
+                                .color(MUTED),
+                        );
+                    });
+                });
+        });
+
+    action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,6 +982,13 @@ mod tests {
         });
         assert!(!output.shapes.is_empty());
         let _ = Inventory::new();
+
+        // Écran de mort.
+        let output = run_pass(&ctx, |ctx| {
+            let action = death_screen(ctx, 3);
+            assert!(!action.respawn);
+        });
+        assert!(!output.shapes.is_empty());
     }
 
     #[test]

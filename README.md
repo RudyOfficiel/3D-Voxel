@@ -7,7 +7,7 @@ moteur : un jeu d'exploration, de survie et de construction en 3D, jouable à la
 Le projet est un prototype jeune mais réel : monde procédural, chunks 16×16×16, caméra troisième personne,
 personnage animé, minage et construction de blocs, inventaire, artisanat, créatures et sauvegarde.
 
-> État : `v0.1.0` — premier prototype jouable. Voir [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
+> État : `v0.1.1` — prototype jouable. Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
 
 ## Prérequis (Windows)
 
@@ -115,7 +115,7 @@ Dernière exécution dans l'environnement de développement (conteneur Linux, sa
 
 | Commande | Résultat |
 | --- | --- |
-| `cargo test --workspace --features aube-engine/noop` | 66 tests moteur + 1 test noop + 34 tests jeu : **101 réussis, 0 échec** |
+| `cargo test --workspace --features aube-engine/noop` | 66 tests moteur + 1 test noop + 41 tests jeu : **108 réussis, 0 échec** |
 | `cargo build --release -p aube-game` | binaire `target/release/aubelande` produit (Linux) |
 
 **Non vérifié à l'exécution** : l'ouverture réelle de la fenêtre, le rendu GPU, les ombres, la fluidité et

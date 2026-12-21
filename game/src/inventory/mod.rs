@@ -266,6 +266,17 @@ impl Inventory {
         }
     }
 
+    /// Vide entièrement l'inventaire et renvoie toutes les piles retirées, dans l'ordre des cases.
+    pub fn take_all(&mut self) -> Vec<ItemStack> {
+        let mut stacks = Vec::new();
+        for slot in self.slots.iter_mut() {
+            if let Some(stack) = slot.take() {
+                stacks.push(stack);
+            }
+        }
+        stacks
+    }
+
     /// Remplace une case (chargement, outils).
     /// Utilisé par les tests et l'outillage.
     #[allow(dead_code)]
@@ -279,6 +290,25 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn take_all_empties_the_inventory_and_returns_every_stack() {
+        let mut inventory = Inventory::new();
+        inventory.add_item(ItemId::Dirt, 40);
+        inventory.add_item(ItemId::StoneAxe, 1);
+        inventory.add_item(ItemId::Dirt, 30);
+        let taken = inventory.take_all();
+        assert_eq!(
+            taken,
+            vec![
+                ItemStack::new(ItemId::Dirt, 64),
+                ItemStack::new(ItemId::StoneAxe, 1),
+                ItemStack::new(ItemId::Dirt, 6),
+            ]
+        );
+        assert!(inventory.slots().iter().all(|slot| slot.is_none()));
+        assert!(inventory.take_all().is_empty());
+    }
 
     #[test]
     fn add_stacks_into_existing_partial_stacks() {

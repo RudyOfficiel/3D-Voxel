@@ -6,6 +6,7 @@ use aube_engine::renderer::mesh::MeshData;
 use aube_engine::voxel::block::tile;
 
 use crate::gameplay::creature::{Creature, CreatureKind};
+use crate::gameplay::drops::{ItemDrop, DROP_HEIGHT};
 
 fn limb(base: Mat4, pivot: Vec3, angle: f32) -> Mat4 {
     base * Mat4::from_translation(pivot) * Mat4::from_rotation_x(angle) * Mat4::from_translation(-pivot)
@@ -79,8 +80,9 @@ fn build_sylvain(mesh: &mut MeshData, creature: &Creature, time: f32) {
         tile::FUR_RUSSET,
     );
 
-    // Cou et tête (léger balancement).
-    let head_bob = (time * 2.1 + creature.id as f32) * 0.012 + (creature.walk_phase * 2.0).sin() * 0.03 * speed;
+    // Cou et tête (léger balancement, toujours borné : la tête reste attachée au corps).
+    let head_bob = (time * 2.1 + creature.id as f32).sin() * 0.012
+        + (creature.walk_phase * 2.0).sin() * 0.03 * speed;
     let head = body * Mat4::from_translation(Vec3::new(0.0, head_bob, 0.0));
     mesh.push_box(
         head,
@@ -150,6 +152,23 @@ fn build_sylvain(mesh: &mut MeshData, creature: &Creature, time: f32) {
         Vec3::new(0.168, 1.30, -0.74),
         Vec3::new(0.182, 1.38, -0.66),
         tile::EYE_DARK,
+    );
+}
+
+/// Construit le maillage d'un objet tombé au sol : petit cube flottant qui tourne lentement,
+/// à la couleur de l'objet (tuile d'icône de l'atlas).
+pub fn build_drop_mesh(mesh: &mut MeshData, drop: &ItemDrop, time: f32) {
+    let bob = (time * 3.2 + drop.spin).sin() * 0.045;
+    let angle = time * 1.9 + drop.spin;
+    let center = drop.position + Vec3::new(0.0, DROP_HEIGHT * 0.5 + 0.10 + bob, 0.0);
+    let model =
+        Mat4::from_translation(center) * Mat4::from_rotation_y(angle) * Mat4::from_rotation_x(0.4);
+    let half = 0.15;
+    mesh.push_box(
+        model,
+        Vec3::splat(-half),
+        Vec3::splat(half),
+        drop.item.icon_tile(),
     );
 }
 
@@ -298,6 +317,56 @@ mod tests {
             assert!(!mesh.is_empty(), "{:?} sans géométrie", kind);
             assert_eq!(mesh.vertices.len() % 24, 0);
             assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.vertices.len()));
+        }
+    }
+
+    #[test]
+    fn sylvain_head_stays_attached_to_the_body_over_time() {
+        let mut rng = Rng::new(3);
+        let creature = Creature::new(1, CreatureKind::Sylvain, Vec3::new(0.0, 40.0, 0.0), &mut rng);
+        let top_at = |time: f32| {
+            let mut mesh = MeshData::default();
+            build_creature_mesh(&mut mesh, &creature, time);
+            mesh.vertices
+                .iter()
+                .map(|vertex| vertex.position[1])
+                .fold(f32::MIN, f32::max)
+        };
+        let start = top_at(0.0);
+        // Les bois dépassent la tête : le sommet reste à moins de 2 blocs au-dessus des pieds.
+        assert!(start < 42.0, "hauteur du Sylvain : {}", start - 40.0);
+        // Le balancement est borné : aucune dérive de la tête, même après une longue partie.
+        for time in [10.0, 60.0, 600.0, 3600.0] {
+            let top = top_at(time);
+            assert!(
+                (top - start).abs() < 0.05,
+                "la tête dérive à t = {time} s : {top} contre {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn drop_mesh_is_a_small_cube_at_the_item_position() {
+        let drop = ItemDrop {
+            item: crate::inventory::ItemId::Planks,
+            count: 4,
+            position: Vec3::new(8.5, 30.0, 8.5),
+            velocity: Vec3::ZERO,
+            age: 0.0,
+            spin: 0.4,
+        };
+        let mut mesh = MeshData::default();
+        build_drop_mesh(&mut mesh, &drop, 1.5);
+        assert!(!mesh.is_empty());
+        assert_eq!(mesh.vertices.len(), 24);
+        assert!(mesh
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < mesh.vertices.len()));
+        for vertex in &mesh.vertices {
+            let p = Vec3::from_array(vertex.position);
+            assert!((p.x - 8.5).abs() < 0.3 && (p.z - 8.5).abs() < 0.3);
+            assert!(p.y > 30.0 && p.y < 30.7, "y = {}", p.y);
         }
     }
 }
