@@ -103,7 +103,11 @@ pub fn move_body<F: Fn(i32, i32, i32) -> bool>(
     let mut hit_ceiling = false;
 
     let displacement = velocity * dt.max(0.0);
-    let longest = displacement.x.abs().max(displacement.y.abs()).max(displacement.z.abs());
+    let longest = displacement
+        .x
+        .abs()
+        .max(displacement.y.abs())
+        .max(displacement.z.abs());
     let steps = ((longest / MAX_SUBSTEP).ceil() as usize).clamp(1, 128);
     let step = displacement / steps as f32;
 
@@ -312,10 +316,25 @@ mod tests {
         // Mur en x = 2, de y = 1 à 3.
         let solid = |x: i32, y: i32, _z: i32| y <= 0 || (x == 2 && (1..=3).contains(&y));
         let start = Vec3::new(0.5, 1.0, 0.5);
-        let result = move_body(start, Vec3::new(15.0, 0.0, 0.0), 0.1, HALF_WIDTH, HEIGHT, &solid);
+        let result = move_body(
+            start,
+            Vec3::new(15.0, 0.0, 0.0),
+            0.1,
+            HALF_WIDTH,
+            HEIGHT,
+            &solid,
+        );
         assert!(result.hit_wall);
-        assert!(result.feet.x + HALF_WIDTH <= 2.0 + 1e-4, "x = {}", result.feet.x);
-        assert!(result.feet.x + HALF_WIDTH > 1.99, "devrait coller au mur : {}", result.feet.x);
+        assert!(
+            result.feet.x + HALF_WIDTH <= 2.0 + 1e-4,
+            "x = {}",
+            result.feet.x
+        );
+        assert!(
+            result.feet.x + HALF_WIDTH > 1.99,
+            "devrait coller au mur : {}",
+            result.feet.x
+        );
         assert_eq!(result.velocity.x, 0.0);
     }
 
@@ -324,7 +343,14 @@ mod tests {
         let solid = |x: i32, y: i32, _z: i32| y <= 0 || (x == 2 && (1..=3).contains(&y));
         let start = Vec3::new(0.5, 1.0, 0.5);
         // Diagonale vers +X et +Z : X est bloqué, Z continue.
-        let result = move_body(start, Vec3::new(16.0, 0.0, 6.0), 0.1, HALF_WIDTH, HEIGHT, &solid);
+        let result = move_body(
+            start,
+            Vec3::new(16.0, 0.0, 6.0),
+            0.1,
+            HALF_WIDTH,
+            HEIGHT,
+            &solid,
+        );
         assert!(result.hit_wall);
         assert!(result.feet.x + HALF_WIDTH <= 2.0 + 1e-4);
         assert!(result.feet.z > 0.8, "z = {}", result.feet.z);
@@ -335,16 +361,34 @@ mod tests {
         // Plafond en y = 3 (bloc plein de y=3 à 4), sol en y=0.
         let solid = |_x: i32, y: i32, _z: i32| y <= 0 || y == 3;
         let start = Vec3::new(0.5, 1.0, 0.5);
-        let result = move_body(start, Vec3::new(0.0, 20.0, 0.0), 0.1, HALF_WIDTH, HEIGHT, &solid);
+        let result = move_body(
+            start,
+            Vec3::new(0.0, 20.0, 0.0),
+            0.1,
+            HALF_WIDTH,
+            HEIGHT,
+            &solid,
+        );
         assert!(result.hit_ceiling);
-        assert!(result.feet.y + HEIGHT <= 3.0 + 1e-4, "tête à {}", result.feet.y + HEIGHT);
+        assert!(
+            result.feet.y + HEIGHT <= 3.0 + 1e-4,
+            "tête à {}",
+            result.feet.y + HEIGHT
+        );
         assert_eq!(result.velocity.y, 0.0);
     }
 
     #[test]
     fn fast_fall_does_not_tunnel_through_floor() {
         let start = Vec3::new(0.5, 8.0, 0.5);
-        let result = move_body(start, Vec3::new(0.0, -100.0, 0.0), 0.1, HALF_WIDTH, HEIGHT, &ground);
+        let result = move_body(
+            start,
+            Vec3::new(0.0, -100.0, 0.0),
+            0.1,
+            HALF_WIDTH,
+            HEIGHT,
+            &ground,
+        );
         assert!(result.on_ground);
         assert!((result.feet.y - 1.0).abs() < 1e-3);
     }
@@ -352,7 +396,13 @@ mod tests {
     #[test]
     fn raycast_hits_ground_and_reports_placement_cell() {
         let solid = |_x: i32, y: i32, _z: i32| y <= 0;
-        let hit = raycast(Vec3::new(0.5, 3.5, 0.5), Vec3::new(0.0, -1.0, 0.0), 10.0, solid).unwrap();
+        let hit = raycast(
+            Vec3::new(0.5, 3.5, 0.5),
+            Vec3::new(0.0, -1.0, 0.0),
+            10.0,
+            solid,
+        )
+        .unwrap();
         assert_eq!(hit.block, IVec3::new(0, 0, 0));
         assert_eq!(hit.normal, IVec3::new(0, 1, 0));
         assert!((hit.distance - 2.5).abs() < 1e-4);
@@ -362,7 +412,13 @@ mod tests {
     #[test]
     fn raycast_hits_side_face_with_correct_normal() {
         let solid = |x: i32, _y: i32, _z: i32| x == 3;
-        let hit = raycast(Vec3::new(0.5, 0.5, 0.5), Vec3::new(1.0, 0.0, 0.0), 10.0, solid).unwrap();
+        let hit = raycast(
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(1.0, 0.0, 0.0),
+            10.0,
+            solid,
+        )
+        .unwrap();
         assert_eq!(hit.block, IVec3::new(3, 0, 0));
         assert_eq!(hit.normal, IVec3::new(-1, 0, 0));
         assert!((hit.distance - 2.5).abs() < 1e-4);
@@ -372,14 +428,35 @@ mod tests {
     #[test]
     fn raycast_respects_max_distance() {
         let solid = |x: i32, _y: i32, _z: i32| x == 10;
-        assert!(raycast(Vec3::new(0.5, 0.5, 0.5), Vec3::new(1.0, 0.0, 0.0), 5.0, solid).is_none());
-        assert!(raycast(Vec3::new(0.5, 0.5, 0.5), Vec3::new(1.0, 0.0, 0.0), 12.0, solid).is_some());
+        assert!(
+            raycast(
+                Vec3::new(0.5, 0.5, 0.5),
+                Vec3::new(1.0, 0.0, 0.0),
+                5.0,
+                solid
+            )
+            .is_none()
+        );
+        assert!(
+            raycast(
+                Vec3::new(0.5, 0.5, 0.5),
+                Vec3::new(1.0, 0.0, 0.0),
+                12.0,
+                solid
+            )
+            .is_some()
+        );
     }
 
     #[test]
     fn raycast_diagonal_hits_a_block() {
         let solid = |x: i32, y: i32, _z: i32| x == 2 && y == 2;
-        let hit = raycast(Vec3::new(0.5, 0.5, 0.5), Vec3::new(1.0, 1.0, 0.0), 10.0, solid);
+        let hit = raycast(
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(1.0, 1.0, 0.0),
+            10.0,
+            solid,
+        );
         assert!(hit.is_some());
     }
 

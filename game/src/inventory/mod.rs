@@ -27,12 +27,15 @@ pub enum ItemId {
     StoneSword,
     SylvainWool,
     ThornShard,
+    Berries,
+    RawMeat,
+    CookedMeat,
 }
 
 impl ItemId {
     /// Tous les objets, dans l'ordre d'affichage (tests et outillage).
     #[allow(dead_code)]
-    pub const ALL: [ItemId; 13] = [
+    pub const ALL: [ItemId; 16] = [
         ItemId::Dirt,
         ItemId::Stone,
         ItemId::Sand,
@@ -46,6 +49,9 @@ impl ItemId {
         ItemId::StoneSword,
         ItemId::SylvainWool,
         ItemId::ThornShard,
+        ItemId::Berries,
+        ItemId::RawMeat,
+        ItemId::CookedMeat,
     ];
 
     pub const fn display_name(self) -> &'static str {
@@ -63,6 +69,19 @@ impl ItemId {
             ItemId::StoneSword => "Épée en pierre",
             ItemId::SylvainWool => "Laine de Sylvain",
             ItemId::ThornShard => "Éclat de ronce",
+            ItemId::Berries => "Baies",
+            ItemId::RawMeat => "Viande crue",
+            ItemId::CookedMeat => "Viande grillée",
+        }
+    }
+
+    /// Valeur nutritive (faim regagnée), `None` si l'objet ne se mange pas.
+    pub const fn food_nutrition(self) -> Option<f32> {
+        match self {
+            ItemId::Berries => Some(12.0),
+            ItemId::RawMeat => Some(18.0),
+            ItemId::CookedMeat => Some(40.0),
+            _ => None,
         }
     }
 
@@ -100,7 +119,10 @@ impl ItemId {
     }
 
     pub const fn is_tool(self) -> bool {
-        matches!(self, ItemId::StoneAxe | ItemId::StonePickaxe | ItemId::StoneSword)
+        matches!(
+            self,
+            ItemId::StoneAxe | ItemId::StonePickaxe | ItemId::StoneSword
+        )
     }
 
     /// Tuile d'atlas utilisée comme icône.
@@ -119,9 +141,11 @@ impl ItemId {
             ItemId::StoneSword => tile::SWORD,
             ItemId::SylvainWool => tile::WOOL,
             ItemId::ThornShard => tile::SHARD,
+            ItemId::Berries => tile::BERRIES,
+            ItemId::RawMeat => tile::RAW_MEAT,
+            ItemId::CookedMeat => tile::COOKED_MEAT,
         }
     }
-
 }
 
 /// Pile d'objets dans une case d'inventaire.
@@ -316,16 +340,36 @@ mod tests {
         raw.set_slot(3, Some(ItemStack::new(ItemId::Planks, 10)));
         raw.set_slot(4, Some(ItemStack::new(ItemId::Planks, 60)));
         // Cases en trop (au-delà de 36) : ignorées.
-        raw.slots = raw.slots.into_iter().chain((0..5).map(|_| Some(ItemStack::new(ItemId::Log, 64)))).collect();
+        raw.slots = raw
+            .slots
+            .into_iter()
+            .chain((0..5).map(|_| Some(ItemStack::new(ItemId::Log, 64))))
+            .collect();
         assert!(raw.slots().len() > INVENTORY_SIZE);
 
         let clean = raw.sanitized();
         assert_eq!(clean.slots().len(), INVENTORY_SIZE);
-        assert_eq!(clean.count_item(ItemId::Dirt), MAX_STACK, "pile bornée à 64");
-        assert_eq!(clean.count_item(ItemId::StoneSword), 1, "un outil ne s'empile pas");
+        assert_eq!(
+            clean.count_item(ItemId::Dirt),
+            MAX_STACK,
+            "pile bornée à 64"
+        );
+        assert_eq!(
+            clean.count_item(ItemId::StoneSword),
+            1,
+            "un outil ne s'empile pas"
+        );
         assert_eq!(clean.count_item(ItemId::Stone), 0, "quantité nulle ignorée");
-        assert_eq!(clean.count_item(ItemId::Planks), 70, "piles fusionnées dans les limites");
-        assert_eq!(clean.count_item(ItemId::Log), 0, "cases au-delà de 36 ignorées");
+        assert_eq!(
+            clean.count_item(ItemId::Planks),
+            70,
+            "piles fusionnées dans les limites"
+        );
+        assert_eq!(
+            clean.count_item(ItemId::Log),
+            0,
+            "cases au-delà de 36 ignorées"
+        );
         assert!(clean.slot(0).is_some());
     }
 
@@ -372,11 +416,20 @@ mod tests {
     fn tools_do_not_stack() {
         let mut inventory = Inventory::new();
         assert_eq!(inventory.add_item(ItemId::StoneSword, 2), 0);
-        assert_eq!(inventory.slot(0), Some(ItemStack::new(ItemId::StoneSword, 1)));
-        assert_eq!(inventory.slot(1), Some(ItemStack::new(ItemId::StoneSword, 1)));
+        assert_eq!(
+            inventory.slot(0),
+            Some(ItemStack::new(ItemId::StoneSword, 1))
+        );
+        assert_eq!(
+            inventory.slot(1),
+            Some(ItemStack::new(ItemId::StoneSword, 1))
+        );
         // Chaque outil occupe sa propre case : il faut 36 cases pour 36 épées, la 37e est refusée.
         assert_eq!(inventory.add_item(ItemId::StoneSword, 34), 0);
-        assert_eq!(inventory.slot(35), Some(ItemStack::new(ItemId::StoneSword, 1)));
+        assert_eq!(
+            inventory.slot(35),
+            Some(ItemStack::new(ItemId::StoneSword, 1))
+        );
         assert_eq!(inventory.add_item(ItemId::StoneSword, 1), 1);
     }
 
@@ -414,6 +467,23 @@ mod tests {
         assert_eq!(ItemId::from_block(Block::Air), None);
         assert_eq!(ItemId::CraftingTable.block(), Some(Block::CraftingTable));
         assert_eq!(ItemId::Stick.block(), None);
+    }
+
+    #[test]
+    fn foods_are_not_placeable_and_have_a_nutrition_value() {
+        let foods = [
+            (ItemId::Berries, 12.0),
+            (ItemId::RawMeat, 18.0),
+            (ItemId::CookedMeat, 40.0),
+        ];
+        for (item, nutrition) in foods {
+            assert_eq!(item.block(), None);
+            assert_eq!(item.food_nutrition(), Some(nutrition));
+            assert_eq!(item.max_stack(), MAX_STACK);
+            assert!(item.icon_tile() < tile::TILE_COUNT);
+        }
+        assert_eq!(ItemId::Dirt.food_nutrition(), None);
+        assert_eq!(ItemId::StoneSword.food_nutrition(), None);
     }
 
     #[test]

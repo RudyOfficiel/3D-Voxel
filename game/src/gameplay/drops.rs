@@ -185,8 +185,11 @@ mod tests {
 
         assert!(inventory.slots().iter().all(|slot| slot.is_none()));
         assert_eq!(drops.len(), 3);
-        let mut stacks: Vec<(ItemId, u32)> =
-            drops.list().iter().map(|drop| (drop.item, drop.count)).collect();
+        let mut stacks: Vec<(ItemId, u32)> = drops
+            .list()
+            .iter()
+            .map(|drop| (drop.item, drop.count))
+            .collect();
         stacks.sort_by_key(|(item, _)| item.display_name());
         let mut expected = vec![
             (ItemId::Dirt, 12),

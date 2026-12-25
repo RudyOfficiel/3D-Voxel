@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::voxel::block::Block;
+use crate::world::day_night::normalize_hour;
 
 /// Version du format de sauvegarde.
 pub const SAVE_FORMAT_VERSION: u32 = 1;
@@ -43,6 +44,15 @@ pub struct WorldHeader {
     pub saved_at: u64,
     pub block_count: u32,
     pub blocks_crc32: u32,
+    /// Heure du monde (0..24) du cycle jour/nuit, ajoutée en v0.2.0.
+    /// Absente des sauvegardes v0.1.x (`None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_of_day: Option<f32>,
+}
+
+/// Ramène une heure sauvegardée dans `0..24` ; une valeur absente ou non finie devient `None`.
+fn sanitize_saved_hour(hour: Option<f32>) -> Option<f32> {
+    hour.filter(|value| value.is_finite()).map(normalize_hour)
 }
 
 /// Résumé d'un monde affiché dans les menus.
@@ -53,6 +63,8 @@ pub struct WorldSummary {
     pub seed: u64,
     pub saved_at: u64,
     pub block_count: u32,
+    /// Heure du monde (0..24), si la sauvegarde la contient (v0.2.0 et plus).
+    pub time_of_day: Option<f32>,
 }
 
 /// Modification de bloc : position monde et nouvel identifiant.
@@ -86,7 +98,10 @@ fn is_windows_reserved_name(name: &str) -> bool {
     if matches!(lower.as_str(), "con" | "prn" | "aux" | "nul") {
         return true;
     }
-    let Some(rest) = lower.strip_prefix("com").or_else(|| lower.strip_prefix("lpt")) else {
+    let Some(rest) = lower
+        .strip_prefix("com")
+        .or_else(|| lower.strip_prefix("lpt"))
+    else {
         return false;
     };
     rest.len() == 1 && matches!(rest.as_bytes()[0], b'1'..=b'9')
@@ -119,7 +134,9 @@ impl SaveManager {
             // `Some(s)` : repli (accents) ou séparateur si `s` est vide.
             let mapped: Option<&str> = match lower {
                 'a'..='z' | '0'..='9' => None,
-                'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' | 'À' | 'Â' | 'Ä' | 'Á' | 'Ã' | 'Å' => Some("a"),
+                'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' | 'À' | 'Â' | 'Ä' | 'Á' | 'Ã' | 'Å' => {
+                    Some("a")
+                }
                 'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => Some("e"),
                 'î' | 'ï' | 'í' | 'ì' | 'Î' | 'Ï' | 'Í' | 'Ì' => Some("i"),
                 'ô' | 'ö' | 'ó' | 'ò' | 'õ' | 'Ô' | 'Ö' | 'Ó' | 'Ò' | 'Õ' => Some("o"),
@@ -189,25 +206,46 @@ impl SaveManager {
                         seed: header.seed,
                         saved_at: header.saved_at,
                         block_count: header.block_count,
+                        time_of_day: sanitize_saved_hour(header.time_of_day),
                     });
                 }
                 Err(err) => log::warn!("monde ignoré ({header_path:?}) : {err}"),
             }
         }
-        summaries.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then(a.dir_name.cmp(&b.dir_name)));
+        summaries.sort_by(|a, b| {
+            b.saved_at
+                .cmp(&a.saved_at)
+                .then(a.dir_name.cmp(&b.dir_name))
+        });
         summaries
     }
 
     /// Enregistre un monde. Si `dir_name` est fourni, réutilise ce dossier ; sinon en dérive un
     /// nouveau nom à partir du nom du monde (en évitant les collisions).
     ///
-    /// Renvoie le nom du dossier utilisé.
+    /// Renvoie le nom du dossier utilisé. Sans heure de monde (`time_of_day` absent).
     pub fn save_world(
         &self,
         name: &str,
         seed: u64,
         blocks: &[BlockModification],
         player_json: &[u8],
+        dir_name: Option<&str>,
+    ) -> Result<String, SaveError> {
+        self.save_world_with_time(name, seed, blocks, player_json, None, dir_name)
+    }
+
+    /// Enregistre un monde avec l'heure de son cycle jour/nuit (`time_of_day`, 0..24).
+    ///
+    /// L'heure est écrite dans `world.json` ; les anciennes sauvegardes sans ce champ restent
+    /// lisibles (`time_of_day` vaut alors `None`).
+    pub fn save_world_with_time(
+        &self,
+        name: &str,
+        seed: u64,
+        blocks: &[BlockModification],
+        player_json: &[u8],
+        time_of_day: Option<f32>,
         dir_name: Option<&str>,
     ) -> Result<String, SaveError> {
         let dir_name = match dir_name {
@@ -245,6 +283,7 @@ impl SaveManager {
             saved_at: now_unix(),
             block_count: blocks.len() as u32,
             blocks_crc32: blocks_crc,
+            time_of_day: sanitize_saved_hour(time_of_day),
         };
         let header_bytes = serde_json::to_vec_pretty(&header)
             .map_err(|err| SaveError::Corrupted(format!("world.json : {err}")))?;
@@ -277,8 +316,9 @@ impl SaveManager {
             }
             Err(err) => return Err(err.into()),
         };
-        let header: WorldHeader = serde_json::from_slice(&header_bytes)
+        let mut header: WorldHeader = serde_json::from_slice(&header_bytes)
             .map_err(|err| SaveError::Corrupted(format!("world.json illisible : {err}")))?;
+        header.time_of_day = sanitize_saved_hour(header.time_of_day);
         if header.version == 0 || header.version > SAVE_FORMAT_VERSION {
             return Err(SaveError::Corrupted(format!(
                 "version de sauvegarde {} non prise en charge (attendue : <= {})",
@@ -303,7 +343,9 @@ impl SaveManager {
         let blocks = match primary {
             Ok(blocks) => blocks,
             Err(primary_err) => {
-                log::warn!("blocks.bin invalide ({primary_err}) : tentative de restauration depuis blocks.bin.bak");
+                log::warn!(
+                    "blocks.bin invalide ({primary_err}) : tentative de restauration depuis blocks.bin.bak"
+                );
                 let (blocks, _crc) = read_blocks_file(&backup_path).map_err(|backup_err| {
                     SaveError::Corrupted(format!(
                         "{primary_err} ; sauvegarde de secours inutilisable ({backup_err})"
@@ -336,6 +378,36 @@ impl SaveManager {
         };
 
         Ok((header, blocks, player_json))
+    }
+
+    /// Supprime définitivement un monde et son dossier de sauvegarde.
+    ///
+    /// Refuse tout nom qui n'est pas un simple nom de dossier (pas de séparateur, pas de `..`),
+    /// les liens symboliques et les dossiers qui ne contiennent pas de `world.json`.
+    pub fn delete_world(&self, dir_name: &str) -> Result<(), SaveError> {
+        let mut components = Path::new(dir_name).components();
+        let simple_name = matches!(components.next(), Some(std::path::Component::Normal(_)))
+            && components.next().is_none()
+            && !dir_name.contains(['/', '\\']);
+        if !simple_name {
+            return Err(SaveError::Corrupted(format!(
+                "nom de monde refusé : « {dir_name} »"
+            )));
+        }
+        let dir = self.root.join(dir_name);
+        let metadata = fs::symlink_metadata(&dir)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(SaveError::Corrupted(format!(
+                "« {dir_name} » n'est pas un dossier de sauvegarde"
+            )));
+        }
+        if !dir.join("world.json").is_file() {
+            return Err(SaveError::Corrupted(format!(
+                "« {dir_name} » ne contient pas de monde sauvegardé"
+            )));
+        }
+        fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     /// Cherche un dossier libre pour un nom de monde (`monde`, `monde-2`, ...).
@@ -382,10 +454,14 @@ fn read_blocks_file(path: &Path) -> Result<(Vec<BlockModification>, u32), SaveEr
     let data = fs::read(path)?;
     let min_len = BLOCKS_HEADER_LEN + BLOCKS_TRAILER_LEN;
     if data.len() < min_len {
-        return Err(SaveError::Corrupted(format!("{path:?} : fichier trop court")));
+        return Err(SaveError::Corrupted(format!(
+            "{path:?} : fichier trop court"
+        )));
     }
     if &data[0..8] != BLOCKS_MAGIC {
-        return Err(SaveError::Corrupted(format!("{path:?} : signature invalide")));
+        return Err(SaveError::Corrupted(format!(
+            "{path:?} : signature invalide"
+        )));
     }
     let version = u32::from_le_bytes(data[8..12].try_into().unwrap());
     if version != BLOCKS_FORMAT_VERSION {
@@ -440,7 +516,10 @@ mod tests {
             let unique = format!(
                 "aube-save-test-{tag}-{}-{}",
                 std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
             );
             let path = std::env::temp_dir().join(unique);
             fs::create_dir_all(&path).unwrap();
@@ -510,7 +589,9 @@ mod tests {
         let blocks = vec![(1, 20, 3, 0u16), (-5, 12, 9, 3u16), (100, 5, -100, 8u16)];
         let player = br#"{"health": 10.0}"#.to_vec();
 
-        let dir = saves.save_world("Mon nom de monde", 4242, &blocks, &player, None).unwrap();
+        let dir = saves
+            .save_world("Mon nom de monde", 4242, &blocks, &player, None)
+            .unwrap();
         assert_eq!(dir, "mon-nom-de-monde");
 
         let (header, loaded_blocks, loaded_player) = saves.load_world(&dir).unwrap();
@@ -534,12 +615,15 @@ mod tests {
         let first = vec![(0, 10, 0, 0u16)];
         let second = vec![(0, 10, 0, 0u16), (1, 10, 0, 0u16)];
         let dir = saves.save_world("Monde", 7, &first, b"{}", None).unwrap();
-        saves.save_world("Monde", 7, &second, b"{}", Some(&dir)).unwrap();
+        saves
+            .save_world("Monde", 7, &second, b"{}", Some(&dir))
+            .unwrap();
 
         // Le fichier principal contient la seconde version, la copie de secours la première.
         let (_, main_blocks, _) = saves.load_world(&dir).unwrap();
         assert_eq!(main_blocks, second);
-        let (bak_blocks, _) = read_blocks_file(&saves.world_dir(&dir).join("blocks.bin.bak")).unwrap();
+        let (bak_blocks, _) =
+            read_blocks_file(&saves.world_dir(&dir).join("blocks.bin.bak")).unwrap();
         assert_eq!(bak_blocks, first);
     }
 
@@ -550,7 +634,9 @@ mod tests {
         let first = vec![(0, 10, 0, 1u16)];
         let second = vec![(0, 10, 0, 2u16), (3, 10, 0, 3u16)];
         let dir = saves.save_world("Monde", 7, &first, b"{}", None).unwrap();
-        saves.save_world("Monde", 7, &second, b"{}", Some(&dir)).unwrap();
+        saves
+            .save_world("Monde", 7, &second, b"{}", Some(&dir))
+            .unwrap();
 
         // Corrompt le fichier principal (un octet du payload modifié).
         let main_path = saves.world_dir(&dir).join("blocks.bin");
@@ -567,8 +653,14 @@ mod tests {
     fn corrupted_main_without_backup_reports_error() {
         let temp = TempDir::new("nobackup");
         let saves = SaveManager::new(&temp.0);
-        let dir = saves.save_world("Monde", 7, &[(1, 2, 3, 4)], b"{}", None).unwrap();
-        fs::write(saves.world_dir(&dir).join("blocks.bin"), b"pas un fichier valide").unwrap();
+        let dir = saves
+            .save_world("Monde", 7, &[(1, 2, 3, 4)], b"{}", None)
+            .unwrap();
+        fs::write(
+            saves.world_dir(&dir).join("blocks.bin"),
+            b"pas un fichier valide",
+        )
+        .unwrap();
         let err = saves.load_world(&dir).unwrap_err();
         assert!(matches!(err, SaveError::Corrupted(_)), "{err}");
     }
@@ -579,7 +671,8 @@ mod tests {
         let saves = SaveManager::new(&temp.0);
         let dir = saves.save_world("Monde", 7, &[], b"{}", None).unwrap();
         let header_path = saves.world_dir(&dir).join("world.json");
-        let mut header: WorldHeader = serde_json::from_slice(&fs::read(&header_path).unwrap()).unwrap();
+        let mut header: WorldHeader =
+            serde_json::from_slice(&fs::read(&header_path).unwrap()).unwrap();
         header.version = 999;
         fs::write(&header_path, serde_json::to_vec(&header).unwrap()).unwrap();
         let err = saves.load_world(&dir).unwrap_err();
@@ -601,7 +694,9 @@ mod tests {
     fn unknown_block_id_is_rejected() {
         let temp = TempDir::new("badid");
         let saves = SaveManager::new(&temp.0);
-        let dir = saves.save_world("Monde", 7, &[(0, 10, 0, 999u16)], b"{}", None).unwrap();
+        let dir = saves
+            .save_world("Monde", 7, &[(0, 10, 0, 999u16)], b"{}", None)
+            .unwrap();
         let err = saves.load_world(&dir).unwrap_err();
         assert!(matches!(err, SaveError::Corrupted(_)), "{err}");
     }
@@ -612,8 +707,12 @@ mod tests {
         let saves = SaveManager::new(&temp.0);
         let first = vec![(0, 10, 0, 1u16)];
         let second = vec![(0, 10, 0, 2u16), (1, 10, 0, 3u16)];
-        let dir = saves.save_world("Monde", 7, &first, b"{\"v\":1}", None).unwrap();
-        saves.save_world("Monde", 7, &second, b"{\"v\":2}", Some(&dir)).unwrap();
+        let dir = saves
+            .save_world("Monde", 7, &first, b"{\"v\":1}", None)
+            .unwrap();
+        saves
+            .save_world("Monde", 7, &second, b"{\"v\":2}", Some(&dir))
+            .unwrap();
         fs::remove_file(saves.world_dir(&dir).join("world.json")).unwrap();
         // world.json.bak et blocks.bin.bak viennent tous deux de la première sauvegarde.
         let (header, blocks, player) = saves.load_world(&dir).unwrap();
@@ -626,11 +725,49 @@ mod tests {
     fn missing_player_json_falls_back_to_backup() {
         let temp = TempDir::new("noplayerbak");
         let saves = SaveManager::new(&temp.0);
-        let dir = saves.save_world("Monde", 7, &[], b"{\"v\":1}", None).unwrap();
-        saves.save_world("Monde", 7, &[], b"{\"v\":2}", Some(&dir)).unwrap();
+        let dir = saves
+            .save_world("Monde", 7, &[], b"{\"v\":1}", None)
+            .unwrap();
+        saves
+            .save_world("Monde", 7, &[], b"{\"v\":2}", Some(&dir))
+            .unwrap();
         fs::remove_file(saves.world_dir(&dir).join("player.json")).unwrap();
         let (_, _, player) = saves.load_world(&dir).unwrap();
         assert_eq!(player, b"{\"v\":1}");
+    }
+
+    #[test]
+    fn world_time_round_trips_and_old_headers_stay_readable() {
+        let temp = TempDir::new("worldtime");
+        let saves = SaveManager::new(&temp.0);
+        let dir = saves
+            .save_world_with_time("Monde", 7, &[], b"{}", Some(21.25), None)
+            .unwrap();
+        let (header, _, _) = saves.load_world(&dir).unwrap();
+        assert_eq!(header.time_of_day, Some(21.25));
+
+        // Ancien world.json (v0.1.3) : pas de champ time_of_day.
+        let header_path = saves.world_dir(&dir).join("world.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&header_path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("time_of_day");
+        fs::write(&header_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let (old_header, _, _) = saves.load_world(&dir).unwrap();
+        assert_eq!(old_header.time_of_day, None);
+        assert_eq!(old_header.name, "Monde");
+        assert_eq!(old_header.seed, 7);
+
+        // Heure hors bornes ramenée dans 0..24 ; heure non finie ignorée.
+        let dir = saves
+            .save_world_with_time("Autre", 8, &[], b"{}", Some(25.5), None)
+            .unwrap();
+        let (header, _, _) = saves.load_world(&dir).unwrap();
+        assert_eq!(header.time_of_day, Some(1.5));
+        let dir = saves
+            .save_world_with_time("Invalide", 9, &[], b"{}", Some(f32::NAN), None)
+            .unwrap();
+        let (header, _, _) = saves.load_world(&dir).unwrap();
+        assert_eq!(header.time_of_day, None);
     }
 
     #[test]
@@ -641,5 +778,63 @@ mod tests {
         fs::remove_file(saves.world_dir(&dir).join("world.json")).unwrap();
         let err = saves.load_world(&dir).unwrap_err();
         assert!(matches!(err, SaveError::Io(_)), "{err}");
+    }
+
+    #[test]
+    fn delete_world_removes_only_the_selected_world() {
+        let temp = TempDir::new("delete");
+        let saves = SaveManager::new(temp.0.join("saves"));
+        let keep = saves
+            .save_world_with_time("À garder", 1, &[], b"{}", Some(9.5), None)
+            .unwrap();
+        let gone = saves
+            .save_world("À supprimer", 2, &[], b"{}", None)
+            .unwrap();
+        assert_eq!(saves.list_worlds().len(), 2);
+
+        saves.delete_world(&gone).unwrap();
+        assert!(!saves.world_dir(&gone).exists());
+        let worlds = saves.list_worlds();
+        assert_eq!(worlds.len(), 1);
+        assert_eq!(worlds[0].dir_name, keep);
+        assert_eq!(
+            worlds[0].time_of_day,
+            Some(9.5),
+            "le résumé doit exposer l'heure du monde"
+        );
+
+        let err = saves.delete_world(&gone).unwrap_err();
+        assert!(matches!(err, SaveError::Io(_)), "{err}");
+    }
+
+    #[test]
+    fn delete_world_rejects_unsafe_names_and_symlinks() {
+        let temp = TempDir::new("deletesafe");
+        let saves_dir = temp.0.join("saves");
+        fs::create_dir_all(&saves_dir).unwrap();
+        let saves = SaveManager::new(&saves_dir);
+        let outside = temp.0.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("important.txt"), "ok").unwrap();
+
+        for bad in ["", ".", "..", "../outside", "a/b", "a\\b", "/etc"] {
+            let err = saves.delete_world(bad).unwrap_err();
+            assert!(matches!(err, SaveError::Corrupted(_)), "{bad} : {err}");
+        }
+        assert!(outside.join("important.txt").exists());
+
+        // Un dossier sans world.json (par exemple le dossier parent) n'est jamais supprimé.
+        fs::create_dir_all(saves_dir.join("vide")).unwrap();
+        let err = saves.delete_world("vide").unwrap_err();
+        assert!(matches!(err, SaveError::Corrupted(_)), "{err}");
+        assert!(saves_dir.join("vide").exists());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, saves_dir.join("lien")).unwrap();
+            let err = saves.delete_world("lien").unwrap_err();
+            assert!(matches!(err, SaveError::Corrupted(_)), "{err}");
+            assert!(outside.join("important.txt").exists());
+        }
     }
 }

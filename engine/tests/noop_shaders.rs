@@ -14,8 +14,9 @@ fn noop_device() -> (wgpu::Device, wgpu::Queue) {
     descriptor.backends = wgpu::Backends::NOOP;
     descriptor.backend_options.noop.enable = true;
     let instance = wgpu::Instance::new(descriptor);
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .expect("adaptateur noop");
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("adaptateur noop");
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
         .expect("device noop")
 }
@@ -33,7 +34,7 @@ fn wgsl_shaders_and_pipelines_validate() {
         // Les dispositions servent à créer des bind groups réels : on vérifie qu'elles sont valides.
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera_test"),
-            size: 128,
+            size: 320,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

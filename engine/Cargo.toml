@@ -23,6 +23,7 @@ toml.workspace = true
 log.workspace = true
 noise.workspace = true
 thiserror.workspace = true
+rodio.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true

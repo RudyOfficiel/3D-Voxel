@@ -25,14 +25,14 @@ use aube_engine::core::rng::mix64;
 use aube_engine::core::{InputState, Time};
 use aube_engine::physics;
 use aube_engine::renderer::mesh::MeshData;
-use aube_engine::renderer::{
-    CameraFrame, EguiHost, FrameData, HORIZON_COLOR, Renderer, SUN_DIRECTION,
-};
+use aube_engine::renderer::{CameraFrame, EguiHost, FrameData, Renderer};
 use aube_engine::save::{SaveManager, WorldSummary};
 use aube_engine::voxel::block::{Block, tile};
 use aube_engine::voxel::mesher::mesh_chunk;
 use aube_engine::world::World;
+use aube_engine::world::day_night::sky_at;
 
+use crate::audio::AudioDirector;
 use crate::gameplay::{build_creature_mesh, build_drop_mesh, load_game};
 use crate::player::model::build_player_mesh;
 use crate::ui;
@@ -57,12 +57,16 @@ pub struct StartupOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     MainMenu,
+    Worlds,
+    Settings,
     Playing,
 }
 
 /// Application complète : état persistant entre les événements de la fenêtre.
 pub struct GameApp {
     config: GameConfig,
+    config_path: PathBuf,
+    audio: AudioDirector,
     input: InputState,
     time: Time,
     saves: SaveManager,
@@ -77,6 +81,11 @@ pub struct GameApp {
     menu_world: Option<World>,
     worlds: Vec<WorldSummary>,
     menu_message: Option<String>,
+    worlds_message: Option<String>,
+    pending_delete: Option<String>,
+    settings_message: Option<String>,
+    /// Vrai quand l'écran de paramètres est ouvert par-dessus la pause.
+    ingame_settings: bool,
     cursor_locked: bool,
 }
 
@@ -85,8 +94,11 @@ impl GameApp {
         let config = GameConfig::load_or_create(&options.config_path);
         let saves = SaveManager::new(&options.saves_dir);
         let worlds = saves.list_worlds();
+        let audio = AudioDirector::new(config.audio.clone());
         Self {
             config,
+            config_path: options.config_path,
+            audio,
             input: InputState::new(),
             time: Time::new(),
             saves,
@@ -100,6 +112,10 @@ impl GameApp {
             menu_world: None,
             worlds,
             menu_message: None,
+            worlds_message: None,
+            pending_delete: None,
+            settings_message: None,
+            ingame_settings: false,
             cursor_locked: false,
         }
     }
@@ -107,7 +123,13 @@ impl GameApp {
     /// Crée une nouvelle partie (monde généré, joueur au point de spawn).
     fn start_new_game(&mut self, name: String, seed: u64) {
         let radius = self.config.graphics.render_distance as i32;
-        let session = new_session(name, seed, radius);
+        let session = new_session(
+            name,
+            seed,
+            radius,
+            self.config.world.start_hour,
+            self.config.world.day_length_seconds,
+        );
         self.begin_session(session);
     }
 
@@ -116,12 +138,18 @@ impl GameApp {
         let radius = self.config.graphics.render_distance as i32;
         match load_game(&self.saves, dir_name, radius) {
             Ok(loaded) => {
-                let session = session_from_loaded(loaded);
+                let session = session_from_loaded(
+                    loaded,
+                    self.config.world.start_hour,
+                    self.config.world.day_length_seconds,
+                );
                 self.begin_session(session);
             }
             Err(err) => {
                 log::error!("chargement de « {dir_name} » impossible : {err}");
-                self.menu_message = Some(format!("Impossible de charger cette sauvegarde : {err}"));
+                let message = format!("Impossible de charger cette sauvegarde : {err}");
+                self.menu_message = Some(message.clone());
+                self.worlds_message = Some(message);
             }
         }
     }
@@ -131,6 +159,10 @@ impl GameApp {
     fn begin_session(&mut self, mut session: Session) {
         self.menu_world = None;
         self.menu_message = None;
+        self.worlds_message = None;
+        self.pending_delete = None;
+        self.settings_message = None;
+        self.ingame_settings = false;
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.clear_chunks();
         }
@@ -152,6 +184,10 @@ impl GameApp {
         self.menu_world = None;
         self.screen = Screen::MainMenu;
         self.menu_message = None;
+        self.worlds_message = None;
+        self.pending_delete = None;
+        self.settings_message = None;
+        self.ingame_settings = false;
         self.worlds = self.saves.list_worlds();
         self.set_cursor_locked(false);
         if let Some(renderer) = self.renderer.as_mut() {
@@ -163,9 +199,87 @@ impl GameApp {
         self.input.clear();
     }
 
-    /// Sauvegarde la partie en cours une seule fois à la sortie (fermeture de l'application).
+    /// Sauvegarde la partie en cours une seule fois à la sortie (fermeture de l'application)
+    /// et enregistre les derniers réglages.
     fn save_on_exit(&mut self) {
         exit_save(&mut self.session, &self.saves);
+        if let Err(err) = self.config.save(&self.config_path) {
+            log::warn!("enregistrement de la configuration impossible : {err}");
+        }
+    }
+
+    /// Applique au moteur les réglages qui peuvent changer à chaud (audio, VSync, distance).
+    fn apply_config_change(&mut self) {
+        self.audio.set_config(self.config.audio.clone());
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_vsync(self.config.graphics.vsync);
+        }
+        if let Some(session) = self.session.as_mut() {
+            let radius = self.config.graphics.render_distance as i32;
+            if session.world.chunk_radius() != radius {
+                session.world.set_chunk_radius(radius);
+            }
+        }
+    }
+
+    /// Enregistre la configuration ; en cas d'échec, le message reste affiché dans les paramètres.
+    fn save_config(&mut self) -> bool {
+        match self.config.save(&self.config_path) {
+            Ok(()) => {
+                self.settings_message = None;
+                true
+            }
+            Err(err) => {
+                log::error!("enregistrement de la configuration impossible : {err}");
+                self.settings_message = Some(format!("Enregistrement impossible : {err}"));
+                false
+            }
+        }
+    }
+
+    /// Ferme l'écran de paramètres après un enregistrement réussi.
+    fn close_settings(&mut self) {
+        if !self.save_config() {
+            return;
+        }
+        if self.ingame_settings {
+            self.ingame_settings = false;
+        } else {
+            self.screen = Screen::MainMenu;
+        }
+        self.input.clear();
+    }
+
+    /// Ouvre la liste des mondes sauvegardés.
+    fn open_worlds(&mut self) {
+        self.worlds = self.saves.list_worlds();
+        self.pending_delete = None;
+        self.worlds_message = None;
+        self.screen = Screen::Worlds;
+        self.input.clear();
+    }
+
+    /// Ouvre l'écran des paramètres depuis le menu principal.
+    fn open_settings(&mut self) {
+        self.settings_message = None;
+        self.screen = Screen::Settings;
+        self.input.clear();
+    }
+
+    /// Supprime un monde de sauvegarde et rafraîchit la liste.
+    fn delete_world(&mut self, dir_name: &str) {
+        match self.saves.delete_world(dir_name) {
+            Ok(()) => {
+                log::info!("monde supprimé : « {dir_name} »");
+                self.worlds_message = None;
+            }
+            Err(err) => {
+                log::error!("suppression de « {dir_name} » impossible : {err}");
+                self.worlds_message = Some(format!("Suppression impossible : {err}"));
+            }
+        }
+        self.pending_delete = None;
+        self.worlds = self.saves.list_worlds();
     }
 
     fn set_cursor_locked(&mut self, locked: bool) {
@@ -196,6 +310,30 @@ impl GameApp {
         if code == KeyCode::F11 && fullscreen_allowed {
             self.toggle_fullscreen();
             return;
+        }
+        // Paramètres en jeu : Échap enregistre et revient au menu pause.
+        if self.ingame_settings {
+            if code == KeyCode::Escape {
+                self.close_settings();
+            }
+            return;
+        }
+        // Sous-écrans du menu principal : Échap revient au menu.
+        if code == KeyCode::Escape {
+            match self.screen {
+                Screen::Worlds => {
+                    self.pending_delete = None;
+                    self.worlds_message = None;
+                    self.screen = Screen::MainMenu;
+                    self.input.clear();
+                    return;
+                }
+                Screen::Settings => {
+                    self.close_settings();
+                    return;
+                }
+                Screen::MainMenu | Screen::Playing => {}
+            }
         }
         if let Some(session) = self.session.as_mut()
             && let Some(lock) = handle_session_key(session, code)
@@ -270,6 +408,21 @@ impl GameApp {
             self.input.clear();
         }
 
+        // Sons des événements de simulation (pas, saut, minage, dégâts…).
+        let session_events = self
+            .session
+            .as_mut()
+            .map(|session| session.take_events())
+            .unwrap_or_default();
+        self.audio.handle_events(&session_events);
+        // Ambiances et musiques jour/nuit : elles suivent l'horloge du monde (jour dans les menus).
+        let night = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.clock.is_night());
+        self.audio.set_night(night);
+        self.audio.update(dt);
+
         // --- 2. Maillage des entités et caméra ---
         let elapsed = self.time.elapsed() as f32;
         let fov = self.config.graphics.fov_degrees;
@@ -295,24 +448,28 @@ impl GameApp {
                     build_drop_mesh(&mut entity_mesh, drop, elapsed);
                 }
             }
-            let fog_end = (session.world.chunk_radius() as f32 * 16.0 - 2.0).max(24.0);
+            // Ambiance du cycle jour/nuit : ciel, soleil, lune et brouillard adaptés à l'heure.
+            let sky = session.clock.sky();
+            let base_fog_end = (session.world.chunk_radius() as f32 * 16.0 - 2.0).max(24.0);
+            let fog_end = (base_fog_end * sky.fog_end_scale).max(16.0);
+            let fog_start = (base_fog_end * sky.fog_start_scale).clamp(4.0, fog_end - 4.0);
             let projection = Camera::new(aspect, fov);
             camera_frame = CameraFrame {
                 view_proj: projection.view_projection(pose.eye, pose.target),
                 eye: pose.eye,
-                sun_dir: Vec3::from_array(SUN_DIRECTION).normalize(),
-                fog_color: HORIZON_COLOR,
-                fog_start: fog_end * 0.55,
+                sky,
+                fog_start,
                 fog_end,
             };
         } else {
             let (eye, target) = menu_camera(self.menu_world.as_ref(), elapsed);
             let projection = Camera::new(aspect, fov);
+            // Décor du menu : fin de matinée ensoleillée, brume douce.
+            let sky = sky_at(10.5);
             camera_frame = CameraFrame {
                 view_proj: projection.view_projection(eye, target),
                 eye,
-                sun_dir: Vec3::from_array(SUN_DIRECTION).normalize(),
-                fog_color: HORIZON_COLOR,
+                sky,
                 fog_start: 38.0,
                 fog_end: 86.0,
             };
@@ -325,17 +482,30 @@ impl GameApp {
         let atlas_ui = self.atlas_ui.unwrap_or(egui::TextureId::Managed(0));
         let mut session_opt = self.session.take();
         let mut menu_action = ui::MenuAction::default();
+        let mut worlds_action = ui::WorldsAction::default();
+        let mut settings_action = ui::SettingsAction::default();
         let mut pause_action = ui::PauseAction::default();
         let mut inventory_action = ui::InventoryAction::default();
         let mut death_action = ui::DeathAction::default();
+        let ingame_settings = self.ingame_settings;
         let mut ui_frame = {
             let egui_host = self.egui.as_mut().expect("egui");
             let saves = &self.worlds;
             let menu_message = self.menu_message.as_deref();
+            let worlds_message = self.worlds_message.as_deref();
+            let pending_delete = &mut self.pending_delete;
+            let config = &mut self.config;
+            let settings_message = self.settings_message.as_deref();
             let version = env!("CARGO_PKG_VERSION");
             egui_host.run(window.as_ref(), |ctx| match screen {
                 Screen::MainMenu => {
                     menu_action = ui::main_menu(ctx, saves, version, menu_message);
+                }
+                Screen::Worlds => {
+                    worlds_action = ui::worlds_menu(ctx, saves, pending_delete, worlds_message);
+                }
+                Screen::Settings => {
+                    settings_action = ui::settings_screen(ctx, config, settings_message);
                 }
                 Screen::Playing => {
                     if let Some(session) = session_opt.as_mut() {
@@ -347,6 +517,7 @@ impl GameApp {
                             Block::from_id(session.world.get_block(p.x, p.y, p.z))
                                 .map(|block| block.display_name())
                         });
+                        let clock_text = session.clock.clock_label();
                         let info = ui::HudInfo {
                             world_name: session.world.name(),
                             biome: biome.display_name(),
@@ -358,6 +529,8 @@ impl GameApp {
                             toast: session.toast.as_ref().map(|(text, _)| text.as_str()),
                             target_name,
                             message: session.save_status.as_ref().map(|(text, _)| text.as_str()),
+                            clock: &clock_text,
+                            period: session.clock.period_label(),
                         };
                         ui::hud(ctx, atlas_ui, &session.player, &info);
                         if session.loading {
@@ -365,13 +538,19 @@ impl GameApp {
                         } else if session.player.is_dead() {
                             death_action = ui::death_screen(ctx, session.drops.len());
                         } else if session.paused {
-                            let status = session.save_status.as_ref().map(|(text, _)| text.as_str());
-                            pause_action = ui::pause_menu(
-                                ctx,
-                                session.world.name(),
-                                session.world.seed(),
-                                status,
-                            );
+                            if ingame_settings {
+                                settings_action =
+                                    ui::settings_screen(ctx, config, settings_message);
+                            } else {
+                                let status =
+                                    session.save_status.as_ref().map(|(text, _)| text.as_str());
+                                pause_action = ui::pause_menu(
+                                    ctx,
+                                    session.world.name(),
+                                    session.world.seed(),
+                                    status,
+                                );
+                            }
                         } else if session.inventory_open {
                             inventory_action = ui::inventory_window(
                                 ctx,
@@ -395,9 +574,10 @@ impl GameApp {
                     let name = format!("Astralith {seed}");
                     self.start_new_game(name, seed);
                     scene_changed = true;
-                } else if let Some(dir) = menu_action.load_world {
-                    self.load_existing(&dir);
-                    scene_changed = self.session.is_some();
+                } else if menu_action.open_worlds {
+                    self.open_worlds();
+                } else if menu_action.open_settings {
+                    self.open_settings();
                 } else if menu_action.quit {
                     self.save_on_exit();
                     if let Some(renderer) = self.renderer.as_mut() {
@@ -406,6 +586,27 @@ impl GameApp {
                     event_loop.exit();
                     self.input.end_frame();
                     return;
+                }
+            }
+            Screen::Worlds => {
+                if let Some(dir) = worlds_action.load {
+                    self.load_existing(&dir);
+                    scene_changed = self.session.is_some();
+                } else if let Some(dir) = worlds_action.delete {
+                    self.delete_world(&dir);
+                } else if worlds_action.back {
+                    self.pending_delete = None;
+                    self.worlds_message = None;
+                    self.screen = Screen::MainMenu;
+                    self.input.clear();
+                }
+            }
+            Screen::Settings => {
+                if settings_action.changed {
+                    self.apply_config_change();
+                }
+                if settings_action.back {
+                    self.close_settings();
                 }
             }
             Screen::Playing => {
@@ -423,6 +624,25 @@ impl GameApp {
                     lock_after = outcome.lock_cursor;
                     exit_after = outcome.exit;
                     to_menu = outcome.to_menu;
+                }
+                // Sons des actions d'interface (fabrication…).
+                let action_events = self
+                    .session
+                    .as_mut()
+                    .map(|session| session.take_events())
+                    .unwrap_or_default();
+                self.audio.handle_events(&action_events);
+                if ingame_settings {
+                    if settings_action.changed {
+                        self.apply_config_change();
+                    }
+                    if settings_action.back {
+                        self.close_settings();
+                    }
+                } else if pause_action.settings {
+                    self.ingame_settings = true;
+                    self.settings_message = None;
+                    self.input.clear();
                 }
                 if to_menu {
                     self.return_to_menu();
@@ -499,8 +719,11 @@ impl ApplicationHandler for GameApp {
                 return;
             }
         };
-        let egui_host =
-            EguiHost::new(window.as_ref(), renderer.device(), renderer.surface_format());
+        let egui_host = EguiHost::new(
+            window.as_ref(),
+            renderer.device(),
+            renderer.surface_format(),
+        );
         let atlas_ui = renderer.register_atlas_for_ui();
         log::info!("Aube Engine prêt : {}", renderer.adapter_label());
 
@@ -525,7 +748,12 @@ impl ApplicationHandler for GameApp {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
         let Some(window) = self.window.clone() else {
             return;
         };
@@ -557,7 +785,8 @@ impl ApplicationHandler for GameApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if !consumed {
-                    self.input.set_mouse_button(button, state == ElementState::Pressed);
+                    self.input
+                        .set_mouse_button(button, state == ElementState::Pressed);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -585,7 +814,12 @@ impl ApplicationHandler for GameApp {
         }
     }
 
-    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _device_id: DeviceId, event: DeviceEvent) {
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
         if let DeviceEvent::MouseMotion { delta } = event {
             if self.cursor_locked {
                 self.input.add_mouse_delta(delta.0 as f32, delta.1 as f32);
@@ -668,7 +902,9 @@ fn upload_dirty_meshes_limited(
 /// au GPU par trame. Quand la file est vide, vérifie la position du joueur et termine le chargement.
 fn loading_step(session: &mut Session, renderer: &mut Renderer) {
     let center = feet_center(session.player.position);
-    let streamed = session.world.update_streaming(center, LOAD_CHUNKS_PER_FRAME);
+    let streamed = session
+        .world
+        .update_streaming(center, LOAD_CHUNKS_PER_FRAME);
     for pos in streamed.unloaded {
         renderer.remove_chunk(pos);
     }
@@ -731,7 +967,10 @@ mod tests {
             auto_world: None,
             auto_seed: None,
         });
-        assert!(config_path.exists(), "aube_config.toml doit être écrit au premier lancement");
+        assert!(
+            config_path.exists(),
+            "aube_config.toml doit être écrit au premier lancement"
+        );
         assert_eq!(first.config, GameConfig::default());
 
         // L'utilisateur modifie son fichier de configuration.
@@ -757,5 +996,108 @@ mod tests {
         assert!(!second.config.graphics.vsync);
         assert_eq!(second.config.graphics.fov_degrees, 85.0);
         assert_eq!(second.config.controls.mouse_sensitivity, 0.004);
+    }
+
+    #[test]
+    fn settings_are_saved_when_leaving_the_settings_screen() {
+        let temp = TempDir::new("settings");
+        let config_path = temp.0.join("aube_config.toml");
+        let saves_dir = temp.0.join("saves");
+        let mut app = GameApp::new(StartupOptions {
+            config_path: config_path.clone(),
+            saves_dir,
+            auto_world: None,
+            auto_seed: None,
+        });
+
+        app.open_settings();
+        assert_eq!(app.screen, Screen::Settings);
+        app.config.graphics.render_distance = 10;
+        app.config.graphics.fov_degrees = 92.0;
+        app.config.graphics.vsync = false;
+        app.config.audio.music = 0.25;
+        app.config.audio.sfx_muted = true;
+        app.config.controls.mouse_sensitivity = 0.005;
+        app.apply_config_change();
+        app.close_settings();
+
+        assert_eq!(app.screen, Screen::MainMenu);
+        assert!(app.settings_message.is_none());
+        let reloaded = GameConfig::load(&config_path).unwrap();
+        assert_eq!(reloaded, app.config);
+        assert_eq!(reloaded.graphics.render_distance, 10);
+        assert_eq!(reloaded.graphics.fov_degrees, 92.0);
+        assert!(!reloaded.graphics.vsync);
+        assert_eq!(reloaded.audio.music, 0.25);
+        assert!(reloaded.audio.sfx_muted);
+        assert_eq!(reloaded.controls.mouse_sensitivity, 0.005);
+    }
+
+    #[test]
+    fn settings_save_failure_stays_on_screen_with_a_message() {
+        let temp = TempDir::new("settingsfail");
+        // Un dossier à la place du fichier : l'écriture échoue.
+        let config_path = temp.0.join("config-dir");
+        std::fs::create_dir_all(&config_path).unwrap();
+        let mut app = GameApp::new(StartupOptions {
+            config_path,
+            saves_dir: temp.0.join("saves"),
+            auto_world: None,
+            auto_seed: None,
+        });
+
+        app.open_settings();
+        app.close_settings();
+        assert_eq!(
+            app.screen,
+            Screen::Settings,
+            "l'écran reste ouvert quand l'enregistrement échoue"
+        );
+        assert!(
+            app.settings_message
+                .as_deref()
+                .is_some_and(|message| message.contains("Enregistrement impossible")),
+            "message : {:?}",
+            app.settings_message
+        );
+    }
+
+    #[test]
+    fn deleting_a_world_refreshes_the_list_and_reports_errors() {
+        let temp = TempDir::new("deleteapp");
+        let saves_dir = temp.0.join("saves");
+        let saves = SaveManager::new(&saves_dir);
+        let keep = saves.save_world("À garder", 1, &[], b"{}", None).unwrap();
+        let gone = saves
+            .save_world("À supprimer", 2, &[], b"{}", None)
+            .unwrap();
+        let mut app = GameApp::new(StartupOptions {
+            config_path: temp.0.join("aube_config.toml"),
+            saves_dir,
+            auto_world: None,
+            auto_seed: None,
+        });
+        assert_eq!(app.worlds.len(), 2);
+
+        app.open_worlds();
+        assert_eq!(app.screen, Screen::Worlds);
+        app.delete_world(&gone);
+        assert_eq!(app.screen, Screen::Worlds);
+        assert_eq!(app.worlds.len(), 1);
+        assert_eq!(app.worlds[0].dir_name, keep);
+        assert!(app.worlds_message.is_none());
+        assert!(!saves.world_dir(&gone).exists());
+        assert!(saves.world_dir(&keep).exists());
+
+        // Monde déjà supprimé : l'erreur est affichée et la liste reste intacte.
+        app.delete_world(&gone);
+        assert_eq!(app.worlds.len(), 1);
+        assert!(
+            app.worlds_message
+                .as_deref()
+                .is_some_and(|message| message.contains("Suppression impossible")),
+            "message : {:?}",
+            app.worlds_message
+        );
     }
 }

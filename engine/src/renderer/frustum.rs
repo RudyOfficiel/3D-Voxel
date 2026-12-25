@@ -65,7 +65,8 @@ mod tests {
     /// Caméra à (8, 30, 24) regardant vers -Z avec la projection réelle du jeu.
     fn camera_frustum() -> Frustum {
         let camera = Camera::new(16.0 / 9.0, 70.0);
-        let view_proj = camera.view_projection(Vec3::new(8.0, 30.0, 24.0), Vec3::new(8.0, 30.0, 8.0));
+        let view_proj =
+            camera.view_projection(Vec3::new(8.0, 30.0, 24.0), Vec3::new(8.0, 30.0, 8.0));
         Frustum::from_view_projection(view_proj)
     }
 
@@ -78,15 +79,21 @@ mod tests {
         // Chunk derrière la caméra (z > 24).
         assert!(!frustum.intersects_aabb(Vec3::new(0.0, 16.0, 30.0), Vec3::new(16.0, 32.0, 46.0)));
         // Chunk très à droite, hors du champ latéral.
-        assert!(!frustum.intersects_aabb(Vec3::new(200.0, 16.0, 0.0), Vec3::new(216.0, 32.0, 16.0)));
+        assert!(
+            !frustum.intersects_aabb(Vec3::new(200.0, 16.0, 0.0), Vec3::new(216.0, 32.0, 16.0))
+        );
     }
 
     #[test]
     fn chunk_beyond_far_plane_is_culled_and_near_one_is_kept() {
         let frustum = camera_frustum();
         // La caméra est à z = 24 et le plan lointain est à 400 blocs (z = -376).
-        assert!(frustum.intersects_aabb(Vec3::new(0.0, 16.0, -370.0), Vec3::new(16.0, 32.0, -354.0)));
-        assert!(!frustum.intersects_aabb(Vec3::new(0.0, 16.0, -420.0), Vec3::new(16.0, 32.0, -404.0)));
+        assert!(
+            frustum.intersects_aabb(Vec3::new(0.0, 16.0, -370.0), Vec3::new(16.0, 32.0, -354.0))
+        );
+        assert!(
+            !frustum.intersects_aabb(Vec3::new(0.0, 16.0, -420.0), Vec3::new(16.0, 32.0, -404.0))
+        );
     }
 
     #[test]

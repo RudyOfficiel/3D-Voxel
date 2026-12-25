@@ -1,12 +1,22 @@
-// Scène voxel : éclairage directionnel, occlusion ambiante cuite (shade) et brouillard de distance.
+// Scène voxel : éclairage directionnel soleil + lune, lumière ambiante, teinte cuite (shade)
+// et brouillard de distance. Les uniformes sont remplis par le cycle jour/nuit du moteur.
 
 struct Camera {
     view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
     sun_dir: vec4<f32>,
+    moon_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    moon_color: vec4<f32>,
+    ambient_color: vec4<f32>,
     fog_color: vec4<f32>,
     // x = distance de début du brouillard, y = distance de fin, z/w non utilisés.
     fog_params: vec4<f32>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    // x = étoiles, y = disque solaire, z = disque lunaire, w = lueur à l'horizon.
+    sky_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -23,7 +33,7 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) light: f32,
+    @location(1) light: vec3<f32>,
     @location(2) view_distance: f32,
 };
 
@@ -36,9 +46,13 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 
     let normal = normalize(input.normal);
     let sun = normalize(camera.sun_dir.xyz);
-    let diffuse = max(dot(normal, sun), 0.0);
-    // La teinte cuite (orientation de face + occlusion ambiante) est modulée par le soleil.
-    output.light = input.shade * (0.82 + 0.34 * diffuse);
+    let moon = normalize(camera.moon_dir.xyz);
+    let sun_diffuse = max(dot(normal, sun), 0.0);
+    let moon_diffuse = max(dot(normal, moon), 0.0);
+    // La teinte cuite (orientation de face + occlusion ambiante) module l'éclairage :
+    // ambiance + soleil (jour, aube, coucher) + lune (nuit).
+    let direct = camera.sun_color.rgb * sun_diffuse + camera.moon_color.rgb * moon_diffuse;
+    output.light = input.shade * (camera.ambient_color.rgb + direct);
 
     output.view_distance = length(input.position - camera.camera_pos.xyz);
     return output;

@@ -14,6 +14,22 @@ use crate::inventory::ItemId;
 const GRAVITY: f32 = 24.0;
 const TERMINAL_SPEED: f32 = 48.0;
 
+/// Durée de repousse de la laine d'un Sylvain tondu (secondes).
+pub const WOOL_REGROW_SECONDS: f32 = 120.0;
+/// Durée pendant laquelle un Sylvain nourri reste disposé à se reproduire (secondes).
+pub const FED_DURATION: f32 = 120.0;
+/// Délai avant qu'un Sylvain puisse à nouveau se reproduire (secondes).
+pub const BREED_COOLDOWN_SECONDS: f32 = 180.0;
+/// Distance horizontale maximale entre deux Sylvains nourris pour se reproduire (blocs).
+pub const BREED_RADIUS: f32 = 4.5;
+/// Durée de croissance d'un petit Sylvain avant l'âge adulte (secondes).
+pub const YOUNG_GROWTH_SECONDS: f32 = 180.0;
+/// Taille d'un petit Sylvain par rapport à un adulte.
+pub const YOUNG_SCALE: f32 = 0.55;
+/// Probabilité d'apparition d'un Roncier à chaque tentative, de jour et de nuit.
+pub const DAY_RONCIER_CHANCE: f32 = 0.05;
+pub const NIGHT_RONCIER_CHANCE: f32 = 0.9;
+
 /// Espèces de créatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,7 +114,7 @@ impl CreatureKind {
     pub const fn drops(self) -> &'static [(ItemId, u32)] {
         match self {
             CreatureKind::Sylvain => &[(ItemId::SylvainWool, 1)],
-            CreatureKind::Roncier => &[(ItemId::ThornShard, 1)],
+            CreatureKind::Roncier => &[(ItemId::ThornShard, 1), (ItemId::RawMeat, 1)],
         }
     }
 }
@@ -118,6 +134,30 @@ pub struct CreatureSave {
     pub position: [f32; 3],
     pub yaw: f32,
     pub health: f32,
+    /// Temps de repousse de la laine restant (0 = laine prête). Absent des anciennes sauvegardes.
+    #[serde(default)]
+    pub wool_timer: f32,
+    /// Temps restant de satiété après avoir été nourri (0 = non nourri).
+    #[serde(default)]
+    pub fed_timer: f32,
+    /// Délai restant avant une nouvelle reproduction.
+    #[serde(default)]
+    pub breed_cooldown: f32,
+    /// Vrai pour un petit Sylvain qui n'a pas encore grandi.
+    #[serde(default)]
+    pub young: bool,
+    /// Temps de croissance restant (secondes) pour un petit Sylvain.
+    #[serde(default)]
+    pub growth_timer: f32,
+}
+
+/// Borne un minuteur relu d'une sauvegarde : valeur non finie → 0, sinon bornée à `[0, max]`.
+fn sanitize_timer(value: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, max)
+    } else {
+        0.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +181,16 @@ pub struct Creature {
     pub walk_phase: f32,
     pub move_amount: f32,
     pub hurt_flash: f32,
+    /// Temps de repousse de la laine restant (0 = laine prête).
+    pub wool_timer: f32,
+    /// Temps restant de satiété après avoir été nourri (0 = non nourri).
+    pub fed_timer: f32,
+    /// Délai restant avant une nouvelle reproduction.
+    pub breed_cooldown: f32,
+    /// Vrai si c'est un petit qui grandit encore.
+    pub young: bool,
+    /// Temps de croissance restant avant l'âge adulte.
+    pub growth_timer: f32,
     state: AiState,
     state_timer: f32,
     wander_dir: Vec3,
@@ -160,6 +210,11 @@ impl Creature {
             walk_phase: rng.range(0.0, std::f32::consts::TAU),
             move_amount: 0.0,
             hurt_flash: 0.0,
+            wool_timer: 0.0,
+            fed_timer: 0.0,
+            breed_cooldown: 0.0,
+            young: false,
+            growth_timer: 0.0,
             state: AiState::Wander,
             state_timer: rng.range(0.3, 2.0),
             wander_dir: Vec3::ZERO,
@@ -167,12 +222,70 @@ impl Creature {
         }
     }
 
+    /// Crée un petit Sylvain, plus petit et incapable de se reproduire avant l'âge adulte.
+    pub fn new_young(id: u32, position: Vec3, rng: &mut Rng) -> Self {
+        let mut creature = Self::new(id, CreatureKind::Sylvain, position, rng);
+        creature.young = true;
+        creature.growth_timer = YOUNG_GROWTH_SECONDS;
+        creature
+    }
+
+    /// Échelle du modèle et de la boîte de collision (petit ou adulte).
+    pub fn size_scale(&self) -> f32 {
+        if self.young { YOUNG_SCALE } else { 1.0 }
+    }
+
+    pub fn half_width(&self) -> f32 {
+        self.kind.half_width() * self.size_scale()
+    }
+
+    pub fn height(&self) -> f32 {
+        self.kind.height() * self.size_scale()
+    }
+
     pub fn aabb(&self) -> Aabb {
-        Aabb::from_feet(self.position, self.kind.half_width(), self.kind.height())
+        Aabb::from_feet(self.position, self.half_width(), self.height())
     }
 
     pub fn is_dead(&self) -> bool {
         self.health <= 0.0
+    }
+
+    /// Vrai si un Sylvain adulte porte une laine prête à être tondue.
+    pub fn can_be_sheared(&self) -> bool {
+        self.kind == CreatureKind::Sylvain
+            && !self.young
+            && !self.is_dead()
+            && self.wool_timer <= 0.0
+    }
+
+    /// Tond un Sylvain : la laine repousse après [`WOOL_REGROW_SECONDS`]. Renvoie faux si
+    /// l'animal n'a pas de laine prête (petit, Roncier, laine en repousse ou mort).
+    pub fn shear(&mut self) -> bool {
+        if !self.can_be_sheared() {
+            return false;
+        }
+        self.wool_timer = WOOL_REGROW_SECONDS;
+        true
+    }
+
+    /// Nourrit un Sylvain : il reste disposé à se reproduire pendant [`FED_DURATION`].
+    /// Renvoie faux s'il est déjà nourri, si c'est un Roncier ou s'il est mort.
+    pub fn feed(&mut self) -> bool {
+        if self.kind != CreatureKind::Sylvain || self.is_dead() || self.is_fed() {
+            return false;
+        }
+        self.fed_timer = FED_DURATION;
+        if self.state == AiState::Flee {
+            self.state = AiState::Wander;
+            self.state_timer = 0.0;
+        }
+        true
+    }
+
+    /// Vrai si le Sylvain vient d'être nourri et attend un partenaire.
+    pub fn is_fed(&self) -> bool {
+        self.fed_timer > 0.0
     }
 
     /// Distance horizontale (plan XZ) à un point.
@@ -220,14 +333,28 @@ impl Creature {
         player_alive: bool,
         rng: &mut Rng,
     ) -> Option<AttackEvent> {
+        let dt = dt.max(0.0);
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
         self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
+        self.wool_timer = (self.wool_timer - dt).max(0.0);
+        self.fed_timer = (self.fed_timer - dt).max(0.0);
+        self.breed_cooldown = (self.breed_cooldown - dt).max(0.0);
+        if self.young {
+            self.growth_timer = (self.growth_timer - dt).max(0.0);
+            if self.growth_timer <= 0.0 {
+                self.young = false;
+            }
+        }
 
-        let to_player = Vec3::new(player_pos.x - self.position.x, 0.0, player_pos.z - self.position.z);
+        let to_player = Vec3::new(
+            player_pos.x - self.position.x,
+            0.0,
+            player_pos.z - self.position.z,
+        );
         let distance = to_player.length();
         let dir_to_player = to_player.normalize_or_zero();
         // Ligne de vue : des yeux de la créature vers la poitrine du joueur.
-        let eye = self.position + Vec3::new(0.0, self.kind.height() * 0.8, 0.0);
+        let eye = self.position + Vec3::new(0.0, self.height() * 0.8, 0.0);
         let target = player_pos + Vec3::new(0.0, 1.0, 0.0);
 
         // Transitions d'état.
@@ -317,8 +444,8 @@ impl Creature {
         if self.on_ground && desired.length_squared() > 0.01 && speed > 0.0 {
             let probe = Aabb::from_feet(
                 self.position + desired * 0.75,
-                self.kind.half_width(),
-                self.kind.height(),
+                self.half_width(),
+                self.height(),
             );
             if physics::collides(&probe, &|x, y, z| world.is_solid(x, y, z)) {
                 self.velocity.y = 7.6;
@@ -331,8 +458,8 @@ impl Creature {
             self.position,
             self.velocity,
             dt,
-            self.kind.half_width(),
-            self.kind.height(),
+            self.half_width(),
+            self.height(),
             &solid,
         );
         self.position = result.feet;
@@ -343,7 +470,8 @@ impl Creature {
         let horizontal_speed = Vec2::new(self.velocity.x, self.velocity.z).length();
         if horizontal_speed > 0.2 {
             let target_yaw = self.velocity.x.atan2(-self.velocity.z);
-            let diff = (target_yaw - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            let diff = (target_yaw - self.yaw + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             self.yaw += diff * (1.0 - (-10.0 * dt).exp());
         }
@@ -357,7 +485,16 @@ impl Creature {
     }
 }
 
-/// Gestion des créatures : mise à jour, apparitions autour du joueur, combat.
+/// Événements d'une trame de créatures.
+#[derive(Debug, Default)]
+pub struct CreatureEvents {
+    /// Attaques portées au joueur pendant la trame.
+    pub attacks: Vec<AttackEvent>,
+    /// Positions des petits Sylvains nés pendant la trame.
+    pub births: Vec<Vec3>,
+}
+
+/// Gestion des créatures : mise à jour, apparitions autour du joueur, combat, élevage.
 pub struct Creatures {
     list: Vec<Creature>,
     next_id: u32,
@@ -396,7 +533,10 @@ impl Creatures {
     }
 
     pub fn count(&self, kind: CreatureKind) -> usize {
-        self.list.iter().filter(|creature| creature.kind == kind).count()
+        self.list
+            .iter()
+            .filter(|creature| creature.kind == kind)
+            .count()
     }
 
     /// Photographie des créatures vivantes pour la sauvegarde.
@@ -409,6 +549,11 @@ impl Creatures {
                 position: creature.position.to_array(),
                 yaw: creature.yaw,
                 health: creature.health,
+                wool_timer: creature.wool_timer,
+                fed_timer: creature.fed_timer,
+                breed_cooldown: creature.breed_cooldown,
+                young: creature.young,
+                growth_timer: creature.growth_timer,
             })
             .collect()
     }
@@ -433,13 +578,23 @@ impl Creatures {
             );
             creature.yaw = if save.yaw.is_finite() { save.yaw } else { 0.0 };
             creature.health = save.health.clamp(0.0, save.kind.max_health());
+            creature.wool_timer = sanitize_timer(save.wool_timer, WOOL_REGROW_SECONDS);
+            creature.fed_timer = sanitize_timer(save.fed_timer, FED_DURATION);
+            creature.breed_cooldown = sanitize_timer(save.breed_cooldown, BREED_COOLDOWN_SECONDS);
+            creature.young = save.young && save.kind == CreatureKind::Sylvain;
+            creature.growth_timer = if creature.young {
+                sanitize_timer(save.growth_timer, YOUNG_GROWTH_SECONDS)
+            } else {
+                0.0
+            };
             creatures.next_id = creatures.next_id.max(id + 1);
             creatures.list.push(creature);
         }
         creatures
     }
 
-    /// Met à jour toutes les créatures, gère les apparitions et renvoie les attaques à appliquer.
+    /// Met à jour toutes les créatures, gère l'élevage, les apparitions (Ronciers plus
+    /// fréquents la nuit) et renvoie les événements de la trame.
     pub fn update(
         &mut self,
         dt: f32,
@@ -447,13 +602,19 @@ impl Creatures {
         player_pos: Vec3,
         player_move: f32,
         player_alive: bool,
-    ) -> Vec<AttackEvent> {
-        let mut attacks = Vec::new();
+        night: bool,
+    ) -> CreatureEvents {
+        let mut events = CreatureEvents::default();
         for creature in self.list.iter_mut() {
-            if let Some(attack) =
-                creature.update(dt, world, player_pos, player_move, player_alive, &mut self.rng)
-            {
-                attacks.push(attack);
+            if let Some(attack) = creature.update(
+                dt,
+                world,
+                player_pos,
+                player_move,
+                player_alive,
+                &mut self.rng,
+            ) {
+                events.attacks.push(attack);
             }
         }
 
@@ -474,6 +635,9 @@ impl Creatures {
             world.is_chunk_column_loaded(chunk.x, chunk.z)
         });
 
+        // Reproduction : deux Sylvains adultes nourris et proches donnent un petit.
+        self.breed(&mut events.births);
+
         // Apparitions périodiques.
         self.spawn_timer -= dt;
         if self.spawn_timer <= 0.0 {
@@ -481,11 +645,74 @@ impl Creatures {
             if self.count(CreatureKind::Sylvain) < MAX_SYLVAINS {
                 self.try_spawn(world, player_pos, CreatureKind::Sylvain);
             }
-            if self.count(CreatureKind::Roncier) < MAX_RONCIERS && self.rng.chance(0.55) {
+            let roncier_chance = if night {
+                NIGHT_RONCIER_CHANCE
+            } else {
+                DAY_RONCIER_CHANCE
+            };
+            if self.count(CreatureKind::Roncier) < MAX_RONCIERS && self.rng.chance(roncier_chance) {
                 self.try_spawn(world, player_pos, CreatureKind::Roncier);
             }
         }
-        attacks
+        events
+    }
+
+    /// Cherche un couple de Sylvains adultes nourris et proches ; crée un petit au milieu
+    /// et remet les parents en attente avant une nouvelle naissance.
+    fn breed(&mut self, births: &mut Vec<Vec3>) {
+        if self.count(CreatureKind::Sylvain) >= MAX_SYLVAINS {
+            return;
+        }
+        let mut pair = None;
+        'search: for (i, a) in self.list.iter().enumerate() {
+            if a.kind != CreatureKind::Sylvain || a.young || !a.is_fed() || a.breed_cooldown > 0.0 {
+                continue;
+            }
+            for (j, b) in self.list.iter().enumerate().skip(i + 1) {
+                if b.kind != CreatureKind::Sylvain
+                    || b.young
+                    || !b.is_fed()
+                    || b.breed_cooldown > 0.0
+                {
+                    continue;
+                }
+                let dx = a.position.x - b.position.x;
+                let dz = a.position.z - b.position.z;
+                if dx * dx + dz * dz <= BREED_RADIUS * BREED_RADIUS
+                    && (a.position.y - b.position.y).abs() <= 1.5
+                {
+                    pair = Some((i, j));
+                    break 'search;
+                }
+            }
+        }
+        let Some((i, j)) = pair else {
+            return;
+        };
+        let position = (self.list[i].position + self.list[j].position) * 0.5;
+        self.list[i].fed_timer = 0.0;
+        self.list[i].breed_cooldown = BREED_COOLDOWN_SECONDS;
+        self.list[j].fed_timer = 0.0;
+        self.list[j].breed_cooldown = BREED_COOLDOWN_SECONDS;
+        let id = self.next_id;
+        self.next_id += 1;
+        let baby = Creature::new_young(id, position, &mut self.rng);
+        self.list.push(baby);
+        births.push(position);
+    }
+
+    /// Nourrit le Sylvain `index`. Renvoie faux s'il est déjà nourri ou si l'entrée est invalide.
+    pub fn feed(&mut self, index: usize) -> bool {
+        self.list
+            .get_mut(index)
+            .is_some_and(|creature| creature.feed())
+    }
+
+    /// Tond le Sylvain `index` s'il a de la laine prête.
+    pub fn shear(&mut self, index: usize) -> bool {
+        self.list
+            .get_mut(index)
+            .is_some_and(|creature| creature.shear())
     }
 
     fn try_spawn(&mut self, world: &World, player_pos: Vec3, kind: CreatureKind) {
@@ -513,7 +740,8 @@ impl Creatures {
             }
             let id = self.next_id;
             self.next_id += 1;
-            self.list.push(Creature::new(id, kind, position, &mut self.rng));
+            self.list
+                .push(Creature::new(id, kind, position, &mut self.rng));
             return;
         }
     }
@@ -529,7 +757,12 @@ impl Creatures {
     }
 
     /// Lance un rayon contre les créatures ; renvoie l'indice et la distance du plus proche touché.
-    pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<(usize, f32)> {
+    pub fn raycast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+    ) -> Option<(usize, f32)> {
         let dir = direction.normalize_or_zero();
         if dir == Vec3::ZERO {
             return None;
@@ -622,7 +855,10 @@ mod tests {
     fn loaded_world(radius: i32) -> World {
         let mut world = World::new("test", 2026, radius);
         let spawn = world.spawn_point();
-        world.update_streaming(IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32), usize::MAX);
+        world.update_streaming(
+            IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32),
+            usize::MAX,
+        );
         world
     }
 
@@ -668,17 +904,29 @@ mod tests {
         }
         let player = Vec3::new(6.5, 45.0, 9.5);
         let mut rng = Rng::new(11);
-        let mut sylvain =
-            Creature::new(1, CreatureKind::Sylvain, Vec3::new(10.5, 45.0, 9.5), &mut rng);
+        let mut sylvain = Creature::new(
+            1,
+            CreatureKind::Sylvain,
+            Vec3::new(10.5, 45.0, 9.5),
+            &mut rng,
+        );
         sylvain.startle(player);
         for _ in 0..150 {
             sylvain.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
         }
         let after = sylvain.horizontal_distance_to(player);
         assert!(after > 11.0, "le Sylvain devrait fuir : distance {after}");
-        assert!(sylvain.position.x > 17.0, "x final = {}", sylvain.position.x);
+        assert!(
+            sylvain.position.x > 17.0,
+            "x final = {}",
+            sylvain.position.x
+        );
         // Il reste sur la plateforme (il ne traverse pas le sol).
-        assert!((sylvain.position.y - 45.0).abs() < 0.05, "y final = {}", sylvain.position.y);
+        assert!(
+            (sylvain.position.y - 45.0).abs() < 0.05,
+            "y final = {}",
+            sylvain.position.y
+        );
     }
 
     #[test]
@@ -690,12 +938,19 @@ mod tests {
         creatures.spawn_at(CreatureKind::Roncier, Vec3::new(12.5, 45.0, 9.5));
         let mut attacks = Vec::new();
         for _ in 0..600 {
-            attacks.extend(creatures.update(1.0 / 60.0, &world, player, 0.0, true));
+            attacks.extend(
+                creatures
+                    .update(1.0 / 60.0, &world, player, 0.0, true, false)
+                    .attacks,
+            );
             if !attacks.is_empty() {
                 break;
             }
         }
-        assert!(!attacks.is_empty(), "le Roncier aurait dû atteindre et frapper le joueur");
+        assert!(
+            !attacks.is_empty(),
+            "le Roncier aurait dû atteindre et frapper le joueur"
+        );
         assert_eq!(attacks[0].damage, 2.0);
         let distance = creatures.list()[0].horizontal_distance_to(player);
         assert!(distance < 2.2, "distance finale : {distance}");
@@ -713,11 +968,18 @@ mod tests {
         }
         let player = Vec3::new(6.5, 45.0, 9.5);
         let mut rng = Rng::new(21);
-        let mut roncier =
-            Creature::new(1, CreatureKind::Roncier, Vec3::new(12.5, 45.0, 9.5), &mut rng);
+        let mut roncier = Creature::new(
+            1,
+            CreatureKind::Roncier,
+            Vec3::new(12.5, 45.0, 9.5),
+            &mut rng,
+        );
         for _ in 0..600 {
             let attack = roncier.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
-            assert!(attack.is_none(), "le Roncier ne doit pas frapper à travers un mur");
+            assert!(
+                attack.is_none(),
+                "le Roncier ne doit pas frapper à travers un mur"
+            );
         }
         assert!(
             roncier.horizontal_distance_to(player) > 1.7,
@@ -735,8 +997,12 @@ mod tests {
         }
         let player = Vec3::new(8.0, 45.0, 9.5);
         let mut rng = Rng::new(5);
-        let mut roncier =
-            Creature::new(1, CreatureKind::Roncier, Vec3::new(6.5, 48.0, 9.5), &mut rng);
+        let mut roncier = Creature::new(
+            1,
+            CreatureKind::Roncier,
+            Vec3::new(6.5, 48.0, 9.5),
+            &mut rng,
+        );
         roncier.state = AiState::Chase;
         // Distance horizontale 1,5 (≤ 1,7), ligne de vue dégagée, mais 3 blocs plus haut.
         let attack = roncier.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
@@ -754,9 +1020,13 @@ mod tests {
         let mut creatures = Creatures::new(7);
         creatures.spawn_at(CreatureKind::Roncier, spawn + Vec3::new(60.0, 0.0, 0.0));
         creatures.spawn_at(CreatureKind::Sylvain, spawn + Vec3::new(2.0, 0.0, 0.0));
-        let attacks = creatures.update(1.0 / 60.0, &world, spawn, 0.0, true);
-        assert!(attacks.is_empty());
-        assert_eq!(creatures.len(), 1, "celle hors des colonnes chargées est retirée");
+        let events = creatures.update(1.0 / 60.0, &world, spawn, 0.0, true, false);
+        assert!(events.attacks.is_empty() && events.births.is_empty());
+        assert_eq!(
+            creatures.len(),
+            1,
+            "celle hors des colonnes chargées est retirée"
+        );
         assert_eq!(creatures.list()[0].kind, CreatureKind::Sylvain);
     }
 
@@ -767,10 +1037,18 @@ mod tests {
         creatures.spawn_at(CreatureKind::Sylvain, Vec3::new(10.5, 41.0, 2.5));
         creatures.list[0].health = 3.0;
         creatures.list[0].yaw = 1.2;
+        creatures.list[0].wool_timer = 33.0;
+        creatures.list[0].fed_timer = 12.0;
+        creatures.list[0].breed_cooldown = 60.0;
+        creatures.list[1].young = true;
+        creatures.list[1].growth_timer = 42.0;
         let saved = creatures.to_save();
         let restored = Creatures::from_save(42, &saved);
         assert_eq!(restored.len(), 2);
         assert_eq!(restored.to_save(), saved);
+        assert!(!restored.list[0].can_be_sheared(), "laine en repousse");
+        assert!(restored.list[1].young, "le petit reste petit");
+        assert!(restored.list[1].size_scale() < 1.0);
         assert!(restored.next_id > creatures.list.iter().map(|c| c.id).max().unwrap());
 
         // Entrées altérées : position non finie, santé négative → ignorées ; santé bornée.
@@ -781,6 +1059,11 @@ mod tests {
                 position: [f32::NAN, 40.0, 0.0],
                 yaw: 0.0,
                 health: 5.0,
+                wool_timer: 0.0,
+                fed_timer: 0.0,
+                breed_cooldown: 0.0,
+                young: false,
+                growth_timer: 0.0,
             },
             CreatureSave {
                 id: 10,
@@ -788,6 +1071,11 @@ mod tests {
                 position: [1.0, 40.0, 1.0],
                 yaw: 0.0,
                 health: -3.0,
+                wool_timer: 0.0,
+                fed_timer: 0.0,
+                breed_cooldown: 0.0,
+                young: false,
+                growth_timer: 0.0,
             },
             CreatureSave {
                 id: 11,
@@ -795,12 +1083,42 @@ mod tests {
                 position: [1.0, 40.0, 1.0],
                 yaw: f32::INFINITY,
                 health: 99.0,
+                wool_timer: -8.0,
+                fed_timer: f32::NAN,
+                breed_cooldown: 9999.0,
+                young: true,
+                growth_timer: -2.0,
             },
         ];
         let cleaned = Creatures::from_save(42, &tampered);
         assert_eq!(cleaned.len(), 1);
-        assert_eq!(cleaned.list()[0].health, CreatureKind::Sylvain.max_health());
-        assert_eq!(cleaned.list()[0].yaw, 0.0);
+        let cleaned_sylvain = &cleaned.list()[0];
+        assert_eq!(cleaned_sylvain.health, CreatureKind::Sylvain.max_health());
+        assert_eq!(cleaned_sylvain.yaw, 0.0);
+        assert_eq!(cleaned_sylvain.wool_timer, 0.0);
+        assert_eq!(cleaned_sylvain.fed_timer, 0.0);
+        assert_eq!(cleaned_sylvain.breed_cooldown, BREED_COOLDOWN_SECONDS);
+        assert_eq!(cleaned_sylvain.growth_timer, 0.0);
+    }
+
+    #[test]
+    fn old_creature_save_without_breeding_fields_uses_defaults() {
+        let legacy = serde_json::json!({
+            "id": 3,
+            "kind": "sylvain",
+            "position": [4.5, 40.0, 6.5],
+            "yaw": 0.0,
+            "health": 8.0
+        });
+        let save: CreatureSave = serde_json::from_value(legacy).unwrap();
+        let restored = Creatures::from_save(42, &[save]);
+        assert_eq!(restored.len(), 1);
+        let sylvain = &restored.list()[0];
+        assert!(!sylvain.young);
+        assert!(sylvain.can_be_sheared(), "un ancien Sylvain a sa laine");
+        assert_eq!(sylvain.wool_timer, 0.0);
+        assert_eq!(sylvain.fed_timer, 0.0);
+        assert_eq!(sylvain.breed_cooldown, 0.0);
     }
 
     #[test]
@@ -811,7 +1129,7 @@ mod tests {
         assert!(creatures.hit(0, 3.0, Vec3::new(1.0, 40.0, 0.0)).is_none());
         assert_eq!(creatures.len(), 1);
         let drops = creatures.hit(0, 100.0, Vec3::new(1.0, 40.0, 0.0)).unwrap();
-        assert_eq!(drops, vec![(ItemId::ThornShard, 1)]);
+        assert_eq!(drops, vec![(ItemId::ThornShard, 1), (ItemId::RawMeat, 1)]);
         assert!(creatures.is_empty());
     }
 
@@ -825,8 +1143,16 @@ mod tests {
         assert_eq!(index, 0);
         // Le bord avant de la boîte est à z = 0.5 + 0.38 = 0.88 → distance ≈ 3.12.
         assert!((distance - 3.12).abs() < 0.05, "distance = {distance}");
-        assert!(creatures.raycast(Vec3::new(0.5, 40.6, 4.0), Vec3::new(0.0, 1.0, 0.0), 6.0).is_none());
-        assert!(creatures.raycast(Vec3::new(0.5, 40.6, 4.0), Vec3::new(0.0, 0.0, -1.0), 2.0).is_none());
+        assert!(
+            creatures
+                .raycast(Vec3::new(0.5, 40.6, 4.0), Vec3::new(0.0, 1.0, 0.0), 6.0)
+                .is_none()
+        );
+        assert!(
+            creatures
+                .raycast(Vec3::new(0.5, 40.6, 4.0), Vec3::new(0.0, 0.0, -1.0), 2.0)
+                .is_none()
+        );
     }
 
     #[test]
@@ -835,9 +1161,12 @@ mod tests {
         let spawn = world.spawn_point();
         let mut creatures = Creatures::new(99);
         for _ in 0..60 * 60 {
-            creatures.update(1.0 / 60.0, &world, spawn, 0.0, true);
+            creatures.update(1.0 / 60.0, &world, spawn, 0.0, true, false);
         }
-        assert!(creatures.count(CreatureKind::Sylvain) >= 1, "des Sylvains devraient apparaître");
+        assert!(
+            creatures.count(CreatureKind::Sylvain) >= 1,
+            "des Sylvains devraient apparaître"
+        );
         assert!(creatures.count(CreatureKind::Sylvain) <= MAX_SYLVAINS);
         assert!(creatures.count(CreatureKind::Roncier) <= MAX_RONCIERS);
         for creature in creatures.list() {
@@ -846,5 +1175,100 @@ mod tests {
             // Les créatures restent dans les chunks chargés (pas de chute dans le vide).
             assert!(creature.position.y > 0.0);
         }
+    }
+
+    #[test]
+    fn shearing_wool_starts_a_regrowth_timer() {
+        let world = loaded_world(2);
+        let spawn = world.spawn_point();
+        let mut rng = Rng::new(13);
+        let mut sylvain = Creature::new(1, CreatureKind::Sylvain, spawn, &mut rng);
+        assert!(sylvain.can_be_sheared());
+        assert!(sylvain.shear());
+        assert!(!sylvain.can_be_sheared(), "laine en repousse");
+        assert_eq!(sylvain.wool_timer, WOOL_REGROW_SECONDS);
+        assert!(!sylvain.shear(), "pas de double tonte");
+        // La laine repousse avec le temps.
+        for _ in 0..((WOOL_REGROW_SECONDS + 1.0) as usize) {
+            sylvain.update(1.0, &world, spawn, 0.0, true, &mut rng);
+        }
+        assert_eq!(sylvain.wool_timer, 0.0);
+        assert!(sylvain.can_be_sheared(), "laine repoussée");
+        // Un Roncier ne se tond pas.
+        let mut roncier = Creature::new(2, CreatureKind::Roncier, spawn, &mut rng);
+        assert!(!roncier.can_be_sheared());
+        assert!(!roncier.shear());
+        assert!(!Creature::new_young(3, spawn, &mut rng).can_be_sheared());
+    }
+
+    #[test]
+    fn fed_sylvains_breed_and_the_young_grows_up() {
+        let mut world = loaded_world(2);
+        flat_platform(&mut world, 44);
+        let player = Vec3::new(6.5, 45.0, 9.5);
+        let mut creatures = Creatures::new(2026);
+        creatures.spawn_at(CreatureKind::Sylvain, Vec3::new(11.5, 45.0, 9.5));
+        creatures.spawn_at(CreatureKind::Sylvain, Vec3::new(13.5, 45.0, 9.5));
+
+        // Sans nourriture, pas de naissance.
+        let events = creatures.update(1.0 / 60.0, &world, player, 0.0, true, false);
+        assert!(events.births.is_empty());
+        // Les deux parents nourris se reproduisent.
+        assert!(creatures.feed(0));
+        assert!(creatures.feed(1));
+        assert!(
+            !creatures.feed(0),
+            "un Sylvain nourri refuse de manger encore"
+        );
+        let events = creatures.update(1.0 / 60.0, &world, player, 0.0, true, false);
+        assert_eq!(events.births.len(), 1, "un petit doit naître");
+        assert_eq!(creatures.count(CreatureKind::Sylvain), 3);
+        let baby = creatures
+            .list()
+            .iter()
+            .find(|creature| creature.young)
+            .expect("petit Sylvain");
+        assert!(baby.size_scale() < 1.0);
+        assert!(!baby.can_be_sheared(), "un petit n'a pas de laine à tondre");
+        assert_eq!(baby.growth_timer, YOUNG_GROWTH_SECONDS);
+        // Les parents se reposent et ne refont pas de petit tout de suite.
+        assert!(creatures.list()[0].breed_cooldown > 0.0);
+        assert!(creatures.feed(0));
+        assert!(creatures.feed(1));
+        let events = creatures.update(1.0 / 60.0, &world, player, 0.0, true, false);
+        assert!(events.births.is_empty(), "délai de reproduction respecté");
+
+        // Le petit grandit et devient un adulte able à être tondu.
+        let mut baby = creatures
+            .list()
+            .iter()
+            .find(|creature| creature.young)
+            .unwrap()
+            .clone();
+        let mut rng = Rng::new(5);
+        let steps = (YOUNG_GROWTH_SECONDS / 0.5).ceil() as usize + 2;
+        for _ in 0..steps {
+            baby.update(0.5, &world, player, 0.0, true, &mut rng);
+        }
+        assert!(!baby.young, "le petit doit devenir adulte");
+        assert_eq!(baby.growth_timer, 0.0);
+        assert!(baby.can_be_sheared());
+    }
+
+    #[test]
+    fn ronciers_spawn_far_more_at_night() {
+        let world = loaded_world(2);
+        let spawn = world.spawn_point();
+        let count_after_a_minute = |night: bool| {
+            let mut creatures = Creatures::new(99);
+            for _ in 0..60 * 60 {
+                creatures.update(1.0 / 60.0, &world, spawn, 0.0, true, night);
+            }
+            creatures.count(CreatureKind::Roncier)
+        };
+        let day = count_after_a_minute(false);
+        let night = count_after_a_minute(true);
+        assert!(night > day, "Ronciers de jour : {day}, de nuit : {night}");
+        assert!(night >= 1, "les Ronciers apparaissent la nuit");
     }
 }

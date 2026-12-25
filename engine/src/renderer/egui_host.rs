@@ -52,7 +52,11 @@ impl EguiHost {
     }
 
     /// Transmet un événement fenêtre à egui ; `consumed` indique qu'egui s'en est servi.
-    pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> egui_winit::EventResponse {
+    pub fn on_window_event(
+        &mut self,
+        window: &Window,
+        event: &WindowEvent,
+    ) -> egui_winit::EventResponse {
         self.state.on_window_event(window, event)
     }
 
@@ -70,8 +74,11 @@ impl EguiHost {
     pub fn run(&mut self, window: &Window, build_ui: impl FnMut(&egui::Context)) -> UiFrame {
         let raw_input = self.state.take_egui_input(window);
         let full_output = self.ctx.run_pass(raw_input, build_ui);
-        self.state.handle_platform_output(window, full_output.platform_output);
-        let paint_jobs = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
+        self.state
+            .handle_platform_output(window, full_output.platform_output);
+        let paint_jobs = self
+            .ctx
+            .tessellate(full_output.shapes, full_output.pixels_per_point);
         let size = window.inner_size();
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [size.width.max(1), size.height.max(1)],

@@ -13,13 +13,16 @@ use aube_engine::save::SaveManager;
 use aube_engine::voxel::block::Block;
 use aube_engine::voxel::chunk::ChunkPos;
 use aube_engine::world::World;
+use aube_engine::world::day_night::WorldClock;
 
+use crate::audio::GameEvent;
 use crate::crafting::RECIPES;
-use crate::gameplay::creature::AttackEvent;
+use crate::gameplay::creature::{AttackEvent, CreatureKind};
 use crate::gameplay::save_game::LoadedGame;
 use crate::gameplay::{Creatures, Drops, save_game};
 use crate::inventory::{HOTBAR_SIZE, ItemId};
 use crate::player::Player;
+use crate::survival::leaves_give_berries;
 use crate::ui::{DeathAction, InventoryAction, PauseAction};
 
 /// Intervalle de sauvegarde automatique en jeu (secondes).
@@ -53,6 +56,8 @@ pub(super) struct MiningState {
 pub(super) struct Session {
     pub(super) dir_name: Option<String>,
     pub(super) world: World,
+    /// Horloge du monde : heure courante et durée de la journée (cycle jour/nuit).
+    pub(super) clock: WorldClock,
     pub(super) player: Player,
     pub(super) camera: ThirdPersonCamera,
     pub(super) creatures: Creatures,
@@ -70,14 +75,22 @@ pub(super) struct Session {
     pub(super) last_pose: Option<CameraPose>,
     /// Vrai pendant le chargement initial progressif des chunks autour du joueur.
     pub(super) loading: bool,
+    /// Événements de la trame à transmettre à l'audio (pas, saut, minage, dégâts…).
+    pub(super) events: Vec<GameEvent>,
 }
 
 impl Session {
-    pub(super) fn new(dir_name: Option<String>, world: World, player: Player) -> Self {
+    pub(super) fn new(
+        dir_name: Option<String>,
+        world: World,
+        player: Player,
+        clock: WorldClock,
+    ) -> Self {
         let creatures = Creatures::new(world.seed());
         Self {
             dir_name,
             world,
+            clock,
             player,
             camera: ThirdPersonCamera::new(),
             creatures,
@@ -92,6 +105,7 @@ impl Session {
             autosave_timer: 0.0,
             last_pose: None,
             loading: true,
+            events: Vec::new(),
         }
     }
 
@@ -103,20 +117,40 @@ impl Session {
     pub(super) fn set_toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), TOAST_DURATION));
     }
+
+    /// Ajoute un événement à transmettre à l'audio.
+    pub(super) fn push_event(&mut self, event: GameEvent) {
+        self.events.push(event);
+    }
+
+    /// Retire et renvoie les événements accumulés depuis le dernier appel.
+    pub(super) fn take_events(&mut self) -> Vec<GameEvent> {
+        std::mem::take(&mut self.events)
+    }
 }
 
-/// Crée une nouvelle partie : monde généré et joueur au point de spawn.
-pub(super) fn new_session(name: String, seed: u64, radius: i32) -> Session {
+/// Crée une nouvelle partie : monde généré, joueur au point de spawn et horloge réglée sur
+/// l'heure de départ et la durée de journée configurées.
+pub(super) fn new_session(
+    name: String,
+    seed: u64,
+    radius: i32,
+    start_hour: f32,
+    day_length: f32,
+) -> Session {
     let world = World::new(name, seed, radius);
     let spawn = world.spawn_point();
     let player = Player::new(spawn);
-    let mut session = Session::new(None, world, player);
+    let mut session = Session::new(None, world, player, WorldClock::new(start_hour, day_length));
     session.set_toast("Bienvenue dans les Terres de l'Aube !");
     session
 }
 
 /// Reconstruit une session à partir d'une partie chargée depuis le disque.
-pub(super) fn session_from_loaded(loaded: LoadedGame) -> Session {
+///
+/// L'heure sauvegardée est restaurée ; une ancienne sauvegarde sans heure (v0.1.x) repart de
+/// l'heure de départ configurée.
+pub(super) fn session_from_loaded(loaded: LoadedGame, start_hour: f32, day_length: f32) -> Session {
     let spawn = loaded.world.spawn_point();
     let seed = loaded.world.seed();
     let player = match loaded.player {
@@ -130,7 +164,8 @@ pub(super) fn session_from_loaded(loaded: LoadedGame) -> Session {
         }
         None => Player::new(spawn),
     };
-    let mut session = Session::new(Some(loaded.dir_name), loaded.world, player);
+    let clock = WorldClock::new(loaded.world_time.unwrap_or(start_hour), day_length);
+    let mut session = Session::new(Some(loaded.dir_name), loaded.world, player, clock);
     if !loaded.creatures.is_empty() {
         session.creatures = Creatures::from_save(seed, &loaded.creatures);
     }
@@ -190,6 +225,8 @@ pub(super) fn update_session(
 
     if session.input_locked() {
         step.upload_meshes = true;
+        // Le temps du monde avance uniquement en jeu (pas en pause, ni à la mort).
+        session.clock.advance(dt);
         if cursor_locked {
             let delta = input.mouse_delta();
             session.camera.handle_mouse(delta, mouse_sensitivity);
@@ -199,18 +236,37 @@ pub(super) fn update_session(
             }
         }
 
+        let was_on_ground = session.player.on_ground;
+        let step_before = (session.player.walk_phase / std::f32::consts::PI).floor() as i32;
         session
             .player
             .update(dt, input, true, session.camera.yaw, &session.world);
+        // Saut, atterrissage et pas : déduits des changements d'état du joueur.
+        if !was_on_ground && session.player.on_ground {
+            session.push_event(GameEvent::Land);
+        }
+        if was_on_ground && !session.player.on_ground && session.player.velocity.y > 0.0 {
+            session.push_event(GameEvent::Jump);
+        }
+        let step_after = (session.player.walk_phase / std::f32::consts::PI).floor() as i32;
+        if step_after != step_before && session.player.on_ground {
+            let block = block_below(&session.world, session.player.position);
+            session.push_event(GameEvent::Step(block));
+        }
 
-        let attacks = session.creatures.update(
+        let creature_events = session.creatures.update(
             dt,
             &session.world,
             session.player.position,
             session.player.move_amount,
             !session.player.is_dead(),
+            session.clock.is_night(),
         );
-        apply_attacks(session, &attacks);
+        apply_attacks(session, &creature_events.attacks);
+        for _ in &creature_events.births {
+            session.set_toast("Un petit Sylvain est né !");
+            session.push_event(GameEvent::Breed);
+        }
         let alive = !session.player.is_dead();
 
         let anchor = session.player.eye_anchor();
@@ -234,6 +290,7 @@ pub(super) fn update_session(
                 .collect(&mut session.player.inventory, session.player.position);
             if !gained.is_empty() {
                 session.set_toast(format!("Récupéré : {}", describe_gains(&gained)));
+                session.push_event(GameEvent::Pickup);
             }
         }
 
@@ -365,9 +422,16 @@ pub(super) fn apply_playing_actions(
                 recipe.output.item.display_name(),
                 recipe.output.count
             ));
+            session.push_event(GameEvent::Craft);
         }
     }
     outcome
+}
+
+/// Bloc sous les pieds du joueur (matériau du son de pas).
+fn block_below(world: &World, feet: Vec3) -> Block {
+    let cell = feet_center(feet - Vec3::new(0.0, 0.1, 0.0));
+    Block::from_id(world.get_block(cell.x, cell.y, cell.z)).unwrap_or(Block::Dirt)
 }
 
 /// Centre au sol (bloc contenant les pieds) d'une position.
@@ -386,6 +450,7 @@ pub(super) fn save_session(session: &mut Session, saves: &SaveManager) {
         &session.world,
         &session.player,
         &session.creatures,
+        &session.clock,
         session.dir_name.as_deref(),
     ) {
         Ok(dir) => {
@@ -416,7 +481,9 @@ pub(super) fn exit_save(session: &mut Option<Session>, saves: &SaveManager) {
 /// de mort prend le relais. Renvoie vrai si le joueur vient de mourir.
 pub(super) fn apply_attacks(session: &mut Session, attacks: &[AttackEvent]) -> bool {
     for attack in attacks {
-        session.player.take_damage(attack.damage, attack.from);
+        if session.player.take_damage(attack.damage, attack.from) {
+            session.push_event(GameEvent::Hurt);
+        }
     }
     if session.player.is_dead() {
         session
@@ -493,7 +560,9 @@ pub(super) fn handle_interactions(
     let block_hit = physics::raycast(origin, pose.forward, REACH_BLOCKS, |x, y, z| {
         session.world.is_solid(x, y, z)
     });
-    let creature_hit = session.creatures.raycast(origin, pose.forward, REACH_CREATURES);
+    let creature_hit = session
+        .creatures
+        .raycast(origin, pose.forward, REACH_CREATURES);
     let creature_first = match (&block_hit, creature_hit) {
         (Some(hit), Some((_, creature_distance))) => creature_distance <= hit.distance,
         (None, Some(_)) => true,
@@ -506,19 +575,28 @@ pub(super) fn handle_interactions(
     };
 
     // Attaque au corps à corps (clic gauche sur une créature).
-    if input.was_mouse_pressed(MOUSE_LEFT) && creature_first && session.player.attack_cooldown <= 0.0
+    if input.was_mouse_pressed(MOUSE_LEFT)
+        && creature_first
+        && session.player.attack_cooldown <= 0.0
     {
         if let Some((index, _)) = creature_hit {
             let damage = session.player.attack_damage();
             session.player.attack_cooldown = 0.38;
             session.player.attack_anim = 1.0;
-            let kind_name = session
+            let kind = session
                 .creatures
                 .list()
                 .get(index)
-                .map(|creature| creature.kind.display_name())
-                .unwrap_or("Créature");
-            if let Some(drops) = session.creatures.hit(index, damage, origin) {
+                .map(|creature| creature.kind);
+            let kind_name = kind.map(|kind| kind.display_name()).unwrap_or("Créature");
+            let drops = session.creatures.hit(index, damage, origin);
+            if let Some(kind) = kind {
+                session.push_event(GameEvent::CreatureHit(kind));
+                if drops.is_some() {
+                    session.push_event(GameEvent::CreatureKilled(kind));
+                }
+            }
+            if let Some(drops) = drops {
                 let mut gains = Vec::new();
                 for (item, count) in drops {
                     let leftover = session.player.inventory.add_item(item, count);
@@ -538,12 +616,18 @@ pub(super) fn handle_interactions(
 
     // Minage : maintenir le clic gauche sur un bloc.
     if input.is_mouse_down(MOUSE_LEFT) && !creature_first {
+        let mut tick_block: Option<Block> = None;
+        let mut broken_block: Option<Block> = None;
         if let Some(hit) = block_hit {
-            if let Some(block) =
-                Block::from_id(session.world.get_block(hit.block.x, hit.block.y, hit.block.z))
-                    .filter(|block| block.is_breakable())
+            if let Some(block) = Block::from_id(session.world.get_block(
+                hit.block.x,
+                hit.block.y,
+                hit.block.z,
+            ))
+            .filter(|block| block.is_breakable())
             {
                 let mining_time = session.player.mining_time_for(block).max(0.05);
+                let mut started = false;
                 let entry = match &mut session.mining {
                     Some(state) if state.block == hit.block => state,
                     other => {
@@ -551,25 +635,51 @@ pub(super) fn handle_interactions(
                             block: hit.block,
                             progress: 0.0,
                         });
+                        started = true;
                         other.as_mut().expect("état de minage créé")
                     }
                 };
                 if entry.progress <= 0.0 {
                     session.player.attack_anim = 1.0;
                 }
+                let ticks_before = (entry.progress * 3.0).floor() as i32;
                 entry.progress += dt / mining_time;
+                let ticks_after = (entry.progress * 3.0).floor() as i32;
+                if started || (entry.progress < 1.0 && ticks_after > ticks_before) {
+                    tick_block = Some(block);
+                }
                 if entry.progress >= 1.0 {
-                    if session
-                        .world
-                        .set_block(hit.block.x, hit.block.y, hit.block.z, Block::Air.id())
-                    {
+                    if session.world.set_block(
+                        hit.block.x,
+                        hit.block.y,
+                        hit.block.z,
+                        Block::Air.id(),
+                    ) {
                         if let Some(item) = ItemId::from_block(block) {
-                            let leftover = session.player.inventory.add_item(item, 1);
-                            if leftover > 0 {
+                            let mut full = session.player.inventory.add_item(item, 1) > 0;
+                            let mut berries = false;
+                            if block == Block::Leaves
+                                && leaves_give_berries(
+                                    session.world.seed(),
+                                    hit.block.x,
+                                    hit.block.y,
+                                    hit.block.z,
+                                )
+                            {
+                                if session.player.inventory.add_item(ItemId::Berries, 1) > 0 {
+                                    full = true;
+                                } else {
+                                    berries = true;
+                                }
+                            }
+                            if full {
                                 session.set_toast("Inventaire plein !");
+                            } else if berries {
+                                session.set_toast("Baies récoltées ×1");
                             }
                         }
                         session.player.attack_anim = 1.0;
+                        broken_block = Some(block);
                     }
                     session.mining = None;
                 }
@@ -579,20 +689,72 @@ pub(super) fn handle_interactions(
         } else {
             session.mining = None;
         }
+        if let Some(block) = tick_block {
+            session.push_event(GameEvent::MineTick(block));
+        }
+        if let Some(block) = broken_block {
+            session.push_event(GameEvent::BreakBlock(block));
+        }
     } else {
         session.mining = None;
     }
 
-    // Pose d'un bloc : clic droit.
+    // Clic droit : nourrir ou tondre un Sylvain visé, sinon manger l'aliment sélectionné,
+    // sinon poser un bloc.
     if input.was_mouse_pressed(MOUSE_RIGHT) {
-        if let Some(hit) = block_hit {
-            let selected_index = session.player.selected;
-            let item = session
-                .player
-                .inventory
-                .selected(selected_index)
-                .map(|stack| stack.item);
-            if let Some(block) = item.and_then(|item| item.block()) {
+        let selected_index = session.player.selected;
+        let item = session
+            .player
+            .inventory
+            .selected(selected_index)
+            .map(|stack| stack.item);
+        let sylvain_hit = if creature_first {
+            creature_hit.and_then(|(index, _)| {
+                let creature = session.creatures.list().get(index)?;
+                (creature.kind == CreatureKind::Sylvain).then_some(index)
+            })
+        } else {
+            None
+        };
+        if let Some(index) = sylvain_hit {
+            if item == Some(ItemId::Berries) {
+                if session.creatures.feed(index) {
+                    session.player.inventory.consume_selected(selected_index);
+                    session.set_toast("Sylvain nourri avec des baies");
+                    session.push_event(GameEvent::Feed);
+                } else {
+                    session.set_toast("Ce Sylvain n'a plus faim");
+                }
+                return;
+            }
+            if item.is_none_or(|item| item.food_nutrition().is_none()) {
+                if !session.player.inventory.can_add(ItemId::SylvainWool, 1) {
+                    session.set_toast("Inventaire plein !");
+                } else if session.creatures.shear(index) {
+                    session.player.inventory.add_item(ItemId::SylvainWool, 1);
+                    session.player.attack_anim = 0.6;
+                    session.set_toast("Laine tondue ×1 (repousse en 2 min)");
+                    session.push_event(GameEvent::HarvestWool);
+                } else {
+                    session.set_toast("Ce Sylvain n'a pas de laine à tondre");
+                }
+                return;
+            }
+        }
+        if let Some(item) = item {
+            if let Some(nutrition) = item.food_nutrition() {
+                if session.player.survival.eat(nutrition) {
+                    session.player.inventory.consume_selected(selected_index);
+                    session.set_toast(format!(
+                        "Mangé : {} (+{:.0} faim)",
+                        item.display_name(),
+                        nutrition
+                    ));
+                    session.push_event(GameEvent::Eat);
+                } else {
+                    session.set_toast("Vous n'avez plus faim");
+                }
+            } else if let (Some(block), Some(hit)) = (item.block(), block_hit) {
                 let place = hit.place_at;
                 let inside_world = (0..aube_engine::world::WORLD_HEIGHT).contains(&place.y);
                 if inside_world
@@ -627,6 +789,7 @@ pub(super) fn handle_interactions(
                                 "Établi à proximité : recettes avancées disponibles (E)",
                             );
                         }
+                        session.push_event(GameEvent::PlaceBlock(block));
                     }
                 }
             }
@@ -640,6 +803,7 @@ mod tests {
     use super::*;
     use crate::gameplay::creature::CreatureKind;
     use crate::player::MAX_HEALTH;
+    use crate::survival::Survival;
     use winit::event::MouseButton;
 
     fn test_session() -> Session {
@@ -647,7 +811,7 @@ mod tests {
         let center = feet_center(world.spawn_point());
         world.update_streaming(center, usize::MAX);
         let player = Player::new(world.spawn_point());
-        let mut session = Session::new(None, world, player);
+        let mut session = Session::new(None, world, player, WorldClock::new(8.0, 900.0));
         session.loading = false;
         refresh_workbench(&mut session);
         session
@@ -655,33 +819,61 @@ mod tests {
 
     #[test]
     fn sessions_are_built_from_new_world_and_loaded_game() {
-        let new = new_session("Monde".to_string(), 42, 2);
+        let new = new_session("Monde".to_string(), 42, 2, 9.5, 600.0);
         assert_eq!(new.world.name(), "Monde");
         assert_eq!(new.world.seed(), 42);
         assert!(new.loading);
         assert!(new.dir_name.is_none());
+        assert_eq!(new.clock.hour(), 9.5);
+        assert_eq!(new.clock.day_length(), 600.0);
         let (toast, _) = new.toast.as_ref().expect("message de bienvenue");
         assert!(toast.contains("Bienvenue"), "message : {toast}");
 
-        let loaded = session_from_loaded(LoadedGame {
-            dir_name: "monde".to_string(),
-            world: World::new("Monde", 42, 2),
-            player: None,
-            creatures: Vec::new(),
-        });
+        // Partie chargée avec une heure sauvegardée : l'heure est restaurée.
+        let loaded = session_from_loaded(
+            LoadedGame {
+                dir_name: "monde".to_string(),
+                world: World::new("Monde", 42, 2),
+                player: None,
+                creatures: Vec::new(),
+                world_time: Some(21.25),
+            },
+            8.0,
+            900.0,
+        );
         assert_eq!(loaded.dir_name.as_deref(), Some("monde"));
         assert!(loaded.loading);
+        assert_eq!(loaded.clock.hour(), 21.25);
+        assert!(loaded.clock.is_night());
         let (toast, _) = loaded.toast.as_ref().expect("message de chargement");
         assert_eq!(toast, "Partie chargée");
+
+        // Ancienne sauvegarde v0.1.x sans heure : heure de départ configurée.
+        let old = session_from_loaded(
+            LoadedGame {
+                dir_name: "ancien".to_string(),
+                world: World::new("Ancien", 7, 2),
+                player: None,
+                creatures: Vec::new(),
+                world_time: None,
+            },
+            7.5,
+            1200.0,
+        );
+        assert_eq!(old.clock.hour(), 7.5);
+        assert_eq!(old.clock.day_length(), 1200.0);
     }
 
     #[test]
     fn session_starts_loading_and_ignores_gameplay_input_until_ready() {
         let world = World::new("test", 2026, 2);
         let player = Player::new(world.spawn_point());
-        let mut session = Session::new(None, world, player);
+        let mut session = Session::new(None, world, player, WorldClock::new(8.0, 900.0));
         assert!(session.loading);
-        assert!(!session.input_locked(), "pas de commandes pendant le chargement");
+        assert!(
+            !session.input_locked(),
+            "pas de commandes pendant le chargement"
+        );
         session.loading = false;
         assert!(session.input_locked());
     }
@@ -693,7 +885,10 @@ mod tests {
         let session = test_session();
         let mut slot = Some(session);
         exit_save(&mut slot, &saves);
-        assert!(slot.is_none(), "la session est retirée après la sauvegarde de sortie");
+        assert!(
+            slot.is_none(),
+            "la session est retirée après la sauvegarde de sortie"
+        );
         let worlds = saves.list_worlds();
         assert_eq!(worlds.len(), 1);
         let dir = saves.world_dir(&worlds[0].dir_name);
@@ -746,14 +941,19 @@ mod tests {
         session.player.health = 1.0;
         assert!(apply_attacks(&mut session, &[attack]));
         assert!(session.player.is_dead());
-        assert_eq!(session.player.position, spot, "pas de téléportation immédiate");
+        assert_eq!(
+            session.player.position, spot,
+            "pas de téléportation immédiate"
+        );
         assert_eq!(session.camera.yaw, 0.9);
-        assert!(session
-            .player
-            .inventory
-            .slots()
-            .iter()
-            .all(|slot| slot.is_none()));
+        assert!(
+            session
+                .player
+                .inventory
+                .slots()
+                .iter()
+                .all(|slot| slot.is_none())
+        );
         assert_eq!(session.drops.len(), 2);
         let dropped: Vec<(ItemId, u32)> = session
             .drops
@@ -795,19 +995,25 @@ mod tests {
             from: spawn + Vec3::new(1.0, 0.0, 0.0),
         };
         assert!(apply_attacks(&mut session, &[attack]));
+        assert!(session.take_events().contains(&GameEvent::Hurt));
         assert!(session.player.is_dead());
         assert_eq!(session.drops.len(), 3);
         assert_eq!(session.player.inventory.count_item(ItemId::Planks), 0);
 
-        // Le joueur réapparaît : les objets finissent de tomber et sont ramassés à portée.
+        // Le joueur réapparaît : les objets finissent de tomber puis sont ramassés à portée
+        // pendant une trame de jeu (ce qui émet l'événement Pickup).
         respawn_player(&mut session);
         for _ in 0..90 {
             session.drops.update(1.0 / 60.0, &session.world);
         }
-        let gained = session
-            .drops
-            .collect(&mut session.player.inventory, session.player.position);
-        let message = describe_gains(&gained);
+        let idle = InputState::new();
+        update_session(&mut session, &idle, 1.0 / 60.0, 0.0026, true);
+        let events = session.take_events();
+        assert!(
+            events.contains(&GameEvent::Pickup),
+            "événements : {events:?}"
+        );
+        let (message, _) = session.toast.as_ref().expect("message de ramassage");
         assert!(message.contains("Planches ×8"), "message : {message}");
         assert!(message.contains("Terre ×5"), "message : {message}");
         assert!(message.contains("Épée en pierre ×1"), "message : {message}");
@@ -844,17 +1050,25 @@ mod tests {
         let (mut session, pose) = sky_session();
         let eye = session.player.eye_anchor();
         let target = IVec3::new(8, 61, 4);
-        assert!(session
-            .world
-            .set_block(target.x, target.y, target.z, Block::Stone.id()));
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Stone.id())
+        );
 
         // Le bloc est à 3,5 blocs des yeux du joueur, mais à 8,7 blocs de la caméra.
         let face = Vec3::new(8.5, eye.y, 5.0);
         let from_player = (face - eye).length();
         let from_camera = (face - pose.eye).length();
-        assert!((from_player - 3.5).abs() < 1e-3, "distance joueur = {from_player}");
+        assert!(
+            (from_player - 3.5).abs() < 1e-3,
+            "distance joueur = {from_player}"
+        );
         assert!(from_player <= REACH_BLOCKS);
-        assert!(from_camera > REACH_BLOCKS, "distance caméra = {from_camera}");
+        assert!(
+            from_camera > REACH_BLOCKS,
+            "distance caméra = {from_camera}"
+        );
 
         let input = InputState::new();
         handle_interactions(&mut session, pose, &input, 1.0 / 60.0);
@@ -876,21 +1090,31 @@ mod tests {
             .expect("créature à portée du joueur");
         assert_eq!(index, 0);
         assert!(distance < REACH_CREATURES, "distance = {distance}");
-        assert!(session
-            .creatures
-            .raycast(pose.eye, pose.forward, REACH_CREATURES)
-            .is_none());
+        assert!(
+            session
+                .creatures
+                .raycast(pose.eye, pose.forward, REACH_CREATURES)
+                .is_none()
+        );
 
         let mut input = InputState::new();
         input.set_mouse_button(MouseButton::Left, true);
         let health_before = session.creatures.list()[0].health;
         handle_interactions(&mut session, pose, &input, 1.0 / 60.0);
-        assert!(session.target_outline.is_none(), "la créature masque le bloc");
+        assert!(
+            session.target_outline.is_none(),
+            "la créature masque le bloc"
+        );
         assert!(
             session.creatures.list()[0].health < health_before,
             "la créature doit être touchée"
         );
         assert!(session.player.attack_cooldown > 0.0);
+        assert!(
+            session
+                .take_events()
+                .contains(&GameEvent::CreatureHit(CreatureKind::Sylvain))
+        );
     }
 
     #[test]
@@ -902,29 +1126,46 @@ mod tests {
         assert!(!session.near_workbench);
 
         // Pose de l'établi à portée : les recettes avancées se débloquent.
-        let _ = session.world.set_block(table.x, table.y, table.z, Block::Air.id());
-        assert!(session
+        let _ = session
             .world
-            .set_block(table.x, table.y, table.z, Block::CraftingTable.id()));
+            .set_block(table.x, table.y, table.z, Block::Air.id());
+        assert!(
+            session
+                .world
+                .set_block(table.x, table.y, table.z, Block::CraftingTable.id())
+        );
         refresh_workbench(&mut session);
-        assert!(session.near_workbench, "établi à 2 blocs : recettes débloquées");
+        assert!(
+            session.near_workbench,
+            "établi à 2 blocs : recettes débloquées"
+        );
 
         // Casse de l'établi : les recettes avancées se re-verrouillent.
-        assert!(session
-            .world
-            .set_block(table.x, table.y, table.z, Block::Air.id()));
+        assert!(
+            session
+                .world
+                .set_block(table.x, table.y, table.z, Block::Air.id())
+        );
         refresh_workbench(&mut session);
-        assert!(!session.near_workbench, "établi cassé : recettes verrouillées");
+        assert!(
+            !session.near_workbench,
+            "établi cassé : recettes verrouillées"
+        );
 
         // Éloignement du joueur.
-        assert!(session
-            .world
-            .set_block(table.x, table.y, table.z, Block::CraftingTable.id()));
+        assert!(
+            session
+                .world
+                .set_block(table.x, table.y, table.z, Block::CraftingTable.id())
+        );
         refresh_workbench(&mut session);
         assert!(session.near_workbench);
         session.player.position = spawn + Vec3::new(12.0, 0.0, 0.0);
         refresh_workbench(&mut session);
-        assert!(!session.near_workbench, "joueur éloigné : recettes verrouillées");
+        assert!(
+            !session.near_workbench,
+            "joueur éloigné : recettes verrouillées"
+        );
 
         // Retour près de l'établi, puis réapparition ailleurs.
         session.player.position = spawn;
@@ -933,7 +1174,10 @@ mod tests {
         let far_spawn = spawn + Vec3::new(24.0, 0.0, 0.0);
         session.player.respawn(far_spawn);
         refresh_workbench(&mut session);
-        assert!(!session.near_workbench, "réapparu loin : recettes verrouillées");
+        assert!(
+            !session.near_workbench,
+            "réapparu loin : recettes verrouillées"
+        );
     }
 
     #[test]
@@ -956,7 +1200,10 @@ mod tests {
         tick_timers(&mut session, 5.0, &saves);
         assert!(session.toast.is_none(), "notification expirée");
         assert!(session.save_status.is_none());
-        assert!(saves.list_worlds().is_empty(), "pas de sauvegarde pendant le chargement");
+        assert!(
+            saves.list_worlds().is_empty(),
+            "pas de sauvegarde pendant le chargement"
+        );
 
         // Une fois chargé, le compteur déclenche la sauvegarde puis repart à zéro.
         session.loading = false;
@@ -1000,6 +1247,47 @@ mod tests {
     }
 
     #[test]
+    fn world_clock_advances_only_while_playing_and_is_saved() {
+        let temp = TempDir::new("clock");
+        let saves = SaveManager::new(&temp.0);
+        let mut session = test_session();
+        let start = session.clock.hour();
+        let idle = InputState::new();
+
+        // 1 s réelle avance de 24/900 h (journée de 15 minutes).
+        update_session(&mut session, &idle, 1.0, 0.0026, true);
+        let after = session.clock.hour();
+        assert!(
+            (after - start - 24.0 / 900.0).abs() < 1e-4,
+            "heure {after} (départ {start})"
+        );
+
+        // Pause, inventaire ouvert et mort : le temps du monde s'arrête.
+        session.paused = true;
+        update_session(&mut session, &idle, 1.0, 0.0026, true);
+        assert_eq!(session.clock.hour(), after, "pause");
+        session.paused = false;
+        session.inventory_open = true;
+        update_session(&mut session, &idle, 1.0, 0.0026, true);
+        assert_eq!(session.clock.hour(), after, "inventaire");
+        session.inventory_open = false;
+        session.player.health = 0.0;
+        update_session(&mut session, &idle, 1.0, 0.0026, true);
+        assert_eq!(session.clock.hour(), after, "mort");
+
+        // Sauvegarde : l'heure est écrite dans world.json et relue avec la partie.
+        session.player.health = MAX_HEALTH;
+        session.clock = WorldClock::new(19.75, 900.0);
+        save_session(&mut session, &saves);
+        let dir = session
+            .dir_name
+            .clone()
+            .expect("dossier de sauvegarde créé");
+        let loaded = crate::gameplay::load_game(&saves, &dir, 2).unwrap();
+        assert_eq!(loaded.world_time, Some(19.75));
+    }
+
+    #[test]
     fn update_session_unlocks_cursor_when_player_is_dead() {
         let mut session = test_session();
         let input = InputState::new();
@@ -1008,7 +1296,10 @@ mod tests {
 
         session.player.health = 0.0;
         let dead = update_session(&mut session, &input, 1.0 / 60.0, 0.0026, true);
-        assert!(dead.unlock_cursor, "la souris est libérée pour l'écran de mort");
+        assert!(
+            dead.unlock_cursor,
+            "la souris est libérée pour l'écran de mort"
+        );
         assert!(!dead.upload_meshes);
     }
 
@@ -1017,23 +1308,38 @@ mod tests {
         let mut session = test_session();
 
         // Échap : ouvre la pause, puis la ferme.
-        assert_eq!(handle_session_key(&mut session, KeyCode::Escape), Some(false));
+        assert_eq!(
+            handle_session_key(&mut session, KeyCode::Escape),
+            Some(false)
+        );
         assert!(session.paused);
-        assert_eq!(handle_session_key(&mut session, KeyCode::Escape), Some(true));
+        assert_eq!(
+            handle_session_key(&mut session, KeyCode::Escape),
+            Some(true)
+        );
         assert!(!session.paused);
 
         // E : ouvre l'inventaire, puis le ferme ; Échap ferme d'abord l'inventaire.
         assert_eq!(handle_session_key(&mut session, KeyCode::KeyE), Some(false));
         assert!(session.inventory_open);
-        assert_eq!(handle_session_key(&mut session, KeyCode::Escape), Some(true));
+        assert_eq!(
+            handle_session_key(&mut session, KeyCode::Escape),
+            Some(true)
+        );
         assert!(!session.inventory_open);
-        assert!(!session.paused, "Échap ferme l'inventaire avant d'ouvrir la pause");
+        assert!(
+            !session.paused,
+            "Échap ferme l'inventaire avant d'ouvrir la pause"
+        );
 
         // E est ignoré pendant la pause.
         assert_eq!(handle_session_key(&mut session, KeyCode::KeyE), Some(false));
         session.paused = true;
         assert_eq!(handle_session_key(&mut session, KeyCode::KeyE), None);
-        assert!(session.inventory_open, "inventaire inchangé pendant la pause");
+        assert!(
+            session.inventory_open,
+            "inventaire inchangé pendant la pause"
+        );
         session.paused = false;
         session.inventory_open = false;
 
@@ -1120,6 +1426,7 @@ mod tests {
             &saves,
         );
         assert_eq!(out.crafted, Some(0));
+        assert!(session.take_events().contains(&GameEvent::Craft));
         assert_eq!(session.player.inventory.count_item(ItemId::Planks), 4);
         assert_eq!(session.player.inventory.count_item(ItemId::Log), 1);
         let (toast, _) = session.toast.as_ref().expect("message de fabrication");
@@ -1170,5 +1477,318 @@ mod tests {
         );
         assert!(out.exit);
         assert!(session.inventory_open);
+    }
+
+    #[test]
+    fn update_session_emits_jump_land_step_and_hurt_events() {
+        let mut session = test_session();
+        let idle = InputState::new();
+        // Se poser au sol.
+        for _ in 0..120 {
+            update_session(&mut session, &idle, 1.0 / 60.0, 0.0026, true);
+            session.take_events();
+        }
+        assert!(session.player.on_ground, "le joueur doit atterrir au spawn");
+
+        // Saut puis atterrissage.
+        let mut input = InputState::new();
+        input.set_key(KeyCode::Space, true);
+        update_session(&mut session, &input, 1.0 / 60.0, 0.0026, true);
+        let events = session.take_events();
+        assert!(events.contains(&GameEvent::Jump), "événements : {events:?}");
+        input.end_frame();
+        input.set_key(KeyCode::Space, false);
+        let mut landed = false;
+        for _ in 0..180 {
+            update_session(&mut session, &input, 1.0 / 60.0, 0.0026, true);
+            if session.take_events().contains(&GameEvent::Land) {
+                landed = true;
+                break;
+            }
+        }
+        assert!(landed, "le joueur doit retomber et émettre Land");
+
+        // Marche : au moins un pas.
+        let mut walk = InputState::new();
+        walk.set_key(KeyCode::KeyW, true);
+        let mut steps = Vec::new();
+        for _ in 0..120 {
+            update_session(&mut session, &walk, 1.0 / 60.0, 0.0026, true);
+            for event in session.take_events() {
+                if let GameEvent::Step(block) = event {
+                    steps.push(block);
+                }
+            }
+        }
+        assert!(
+            !steps.is_empty(),
+            "la marche doit produire des sons de pas (position {:?})",
+            session.player.position
+        );
+
+        // Dégâts : un coup valide émet Hurt ; un coup pendant l'invulnérabilité non.
+        let spawn = session.world.spawn_point();
+        let spot = spawn + Vec3::new(1.5, 0.0, 0.0);
+        session.player.position = spot;
+        let attack = AttackEvent {
+            damage: 1.0,
+            from: spot + Vec3::new(1.0, 0.0, 0.0),
+        };
+        apply_attacks(&mut session, &[attack]);
+        assert!(session.take_events().contains(&GameEvent::Hurt));
+        apply_attacks(&mut session, &[attack]);
+        assert!(!session.take_events().contains(&GameEvent::Hurt));
+    }
+
+    #[test]
+    fn mining_emits_tick_and_break_events() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 4);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Stone.id())
+        );
+        let mut mine = InputState::new();
+        mine.set_mouse_button(MouseButton::Left, true);
+        let mut events = Vec::new();
+        for _ in 0..90 {
+            handle_interactions(&mut session, pose, &mine, 1.0 / 60.0);
+            events.extend(session.take_events());
+            mine.end_frame();
+            if session.world.get_block(target.x, target.y, target.z) == Block::Air.id() {
+                break;
+            }
+        }
+        assert_eq!(
+            session.world.get_block(target.x, target.y, target.z),
+            Block::Air.id(),
+            "le bloc doit être cassé"
+        );
+        assert!(
+            events.contains(&GameEvent::MineTick(Block::Stone)),
+            "événements : {events:?}"
+        );
+        assert!(
+            events.contains(&GameEvent::BreakBlock(Block::Stone)),
+            "événements : {events:?}"
+        );
+        assert_eq!(session.player.inventory.count_item(ItemId::Stone), 1);
+    }
+
+    #[test]
+    fn placing_a_block_emits_place_event() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 4);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Stone.id())
+        );
+        session.player.inventory.add_item(ItemId::Stone, 1);
+        let mut place = InputState::new();
+        place.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &place, 1.0 / 60.0);
+        let events = session.take_events();
+        assert!(
+            events.contains(&GameEvent::PlaceBlock(Block::Stone)),
+            "événements : {events:?}"
+        );
+        assert_eq!(session.world.get_block(8, 61, 5), Block::Stone.id());
+        assert_eq!(session.player.inventory.count_item(ItemId::Stone), 0);
+    }
+
+    #[test]
+    fn eating_restores_hunger_and_is_refused_when_nearly_full() {
+        let (mut session, pose) = sky_session();
+        session.player.survival = Survival::from_values(40.0, 100.0);
+        session.player.inventory.add_item(ItemId::Berries, 2);
+        session.player.selected = 0;
+
+        // Clic droit sur l'aliment sélectionné : une baie consommée, faim restaurée.
+        let mut eat = InputState::new();
+        eat.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &eat, 1.0 / 60.0);
+        assert_eq!(session.player.inventory.count_item(ItemId::Berries), 1);
+        assert_eq!(session.player.survival.hunger, 52.0);
+        let events = session.take_events();
+        assert!(events.contains(&GameEvent::Eat), "événements : {events:?}");
+        let (toast, _) = session.toast.as_ref().expect("retour visuel");
+        assert!(toast.contains("Baies"), "message : {toast}");
+
+        // Faim presque pleine : l'aliment est refusé et reste dans l'inventaire.
+        session.player.survival = Survival::from_values(96.0, 100.0);
+        let mut again = InputState::new();
+        again.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &again, 1.0 / 60.0);
+        assert_eq!(session.player.inventory.count_item(ItemId::Berries), 1);
+        assert_eq!(session.player.survival.hunger, 96.0);
+        assert!(!session.take_events().contains(&GameEvent::Eat));
+        let (toast, _) = session.toast.as_ref().expect("message de refus");
+        assert!(toast.contains("plus faim"), "message : {toast}");
+    }
+
+    #[test]
+    fn breaking_leaves_of_a_berry_block_drops_berries() {
+        let (mut session, _) = sky_session();
+        let seed = session.world.seed();
+        let eye = session.player.eye_anchor();
+        // Cherche une cellule de feuilles à portée qui donne une baie (déterministe).
+        let mut target = None;
+        for z in 3..=14 {
+            if leaves_give_berries(seed, 8, 61, z)
+                && session.world.get_block(8, 61, z) == Block::Air.id()
+            {
+                target = Some(IVec3::new(8, 61, z));
+                break;
+            }
+        }
+        let target = target.expect("une cellule de feuilles donne une baie");
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Leaves.id())
+        );
+        let center = Vec3::new(
+            target.x as f32 + 0.5,
+            target.y as f32 + 0.5,
+            target.z as f32 + 0.5,
+        );
+        let pose = CameraPose {
+            eye,
+            target: center,
+            forward: (center - eye).normalize(),
+        };
+        let mut mine = InputState::new();
+        mine.set_mouse_button(MouseButton::Left, true);
+        for _ in 0..30 {
+            handle_interactions(&mut session, pose, &mine, 1.0 / 60.0);
+            mine.end_frame();
+            if session.world.get_block(target.x, target.y, target.z) == Block::Air.id() {
+                break;
+            }
+        }
+        assert_eq!(
+            session.world.get_block(target.x, target.y, target.z),
+            Block::Air.id(),
+            "le bloc de feuilles doit être cassé"
+        );
+        assert_eq!(session.player.inventory.count_item(ItemId::Leaves), 1);
+        assert_eq!(session.player.inventory.count_item(ItemId::Berries), 1);
+        let (toast, _) = session.toast.as_ref().expect("message de récolte");
+        assert!(toast.contains("Baies"), "message : {toast}");
+    }
+
+    #[test]
+    fn starvation_damages_health_and_death_drops_inventory() {
+        let mut session = test_session();
+        session.player.inventory.add_item(ItemId::Dirt, 4);
+        session.player.survival = Survival::from_values(0.0, 100.0);
+        session.player.health = 0.05;
+        let before = session.player.health;
+        let idle = InputState::new();
+        update_session(&mut session, &idle, 1.0 / 60.0, 0.0026, true);
+        assert!(
+            session.player.health < before,
+            "la famine doit entamer la santé"
+        );
+        for _ in 0..120 {
+            if session.player.is_dead() {
+                break;
+            }
+            update_session(&mut session, &idle, 1.0 / 60.0, 0.0026, true);
+        }
+        assert!(session.player.is_dead());
+        assert_eq!(session.player.inventory.count_item(ItemId::Dirt), 0);
+        assert_eq!(session.drops.len(), 1);
+    }
+
+    #[test]
+    fn hunger_and_energy_advance_only_while_playing() {
+        let mut session = test_session();
+        session.player.survival = Survival::from_values(80.0, 50.0);
+        let idle = InputState::new();
+        update_session(&mut session, &idle, 1.0, 0.0026, true);
+        assert!(session.player.survival.hunger < 80.0);
+        assert!(
+            session.player.survival.energy > 50.0,
+            "l'énergie remonte au repos"
+        );
+        let hunger = session.player.survival.hunger;
+        let energy = session.player.survival.energy;
+        session.paused = true;
+        update_session(&mut session, &idle, 5.0, 0.0026, true);
+        assert_eq!(session.player.survival.hunger, hunger);
+        assert_eq!(session.player.survival.energy, energy);
+        session.paused = false;
+        session.inventory_open = true;
+        update_session(&mut session, &idle, 5.0, 0.0026, true);
+        assert_eq!(session.player.survival.hunger, hunger);
+        assert_eq!(session.player.survival.energy, energy);
+    }
+
+    #[test]
+    fn right_click_feeds_then_shears_a_sylvain() {
+        let (mut session, pose) = sky_session();
+        session
+            .creatures
+            .spawn_at(CreatureKind::Sylvain, Vec3::new(8.5, 60.4, 5.5));
+        session.player.inventory.add_item(ItemId::Berries, 1);
+        session.player.selected = 0;
+
+        // Baies en main : le Sylvain est nourri et la baie consommée.
+        let mut feed = InputState::new();
+        feed.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &feed, 1.0 / 60.0);
+        assert_eq!(session.player.inventory.count_item(ItemId::Berries), 0);
+        assert!(session.creatures.list()[0].is_fed());
+        assert!(session.take_events().contains(&GameEvent::Feed));
+        let (toast, _) = session.toast.as_ref().expect("message de nourrissage");
+        assert!(toast.contains("nourri"), "message : {toast}");
+
+        // Case vide en main : le Sylvain est tondu, une laine entre dans l'inventaire.
+        let mut shear = InputState::new();
+        shear.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &shear, 1.0 / 60.0);
+        assert_eq!(session.player.inventory.count_item(ItemId::SylvainWool), 1);
+        assert!(session.take_events().contains(&GameEvent::HarvestWool));
+        let (toast, _) = session.toast.as_ref().expect("message de tonte");
+        assert!(toast.contains("Laine"), "message : {toast}");
+
+        // Laine en repousse : nouvelle tonte refusée.
+        let mut again = InputState::new();
+        again.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &again, 1.0 / 60.0);
+        assert_eq!(session.player.inventory.count_item(ItemId::SylvainWool), 1);
+        assert!(!session.take_events().contains(&GameEvent::HarvestWool));
+        let (toast, _) = session.toast.as_ref().expect("message de refus");
+        assert!(toast.contains("pas de laine"), "message : {toast}");
+    }
+
+    #[test]
+    fn sylvain_birth_in_session_plays_sound_and_shows_a_toast() {
+        let mut session = test_session();
+        let spot = session.world.spawn_point();
+        session
+            .creatures
+            .spawn_at(CreatureKind::Sylvain, spot + Vec3::new(2.0, 0.0, 0.0));
+        session
+            .creatures
+            .spawn_at(CreatureKind::Sylvain, spot + Vec3::new(4.0, 0.0, 0.0));
+        assert!(session.creatures.feed(0));
+        assert!(session.creatures.feed(1));
+        let idle = InputState::new();
+        update_session(&mut session, &idle, 1.0 / 60.0, 0.0026, true);
+        assert_eq!(session.creatures.count(CreatureKind::Sylvain), 3);
+        assert!(session.take_events().contains(&GameEvent::Breed));
+        let (toast, _) = session.toast.as_ref().expect("message de naissance");
+        assert!(toast.contains("né"), "message : {toast}");
+        assert!(
+            session
+                .creatures
+                .list()
+                .iter()
+                .any(|creature| creature.young)
+        );
     }
 }

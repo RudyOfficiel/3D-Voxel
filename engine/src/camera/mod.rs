@@ -125,10 +125,11 @@ impl ThirdPersonCamera {
 
         // Anti-collision : on cherche le premier bloc solide entre l'ancre et la caméra.
         let target_distance = self.desired_distance;
-        let blocked_distance = physics::raycast(anchor, backward, target_distance + 0.2, |x, y, z| {
-            world.is_solid(x, y, z)
-        })
-        .map(|hit| (hit.distance - 0.25).max(0.35));
+        let blocked_distance =
+            physics::raycast(anchor, backward, target_distance + 0.2, |x, y, z| {
+                world.is_solid(x, y, z)
+            })
+            .map(|hit| (hit.distance - 0.25).max(0.35));
 
         let allowed = blocked_distance.map_or(target_distance, |d| d.min(target_distance));
 
@@ -202,7 +203,10 @@ mod tests {
     fn camera_pulls_in_when_the_ground_blocks_the_view() {
         let mut world = World::new("test", 2026, 2);
         let spawn = world.spawn_point();
-        world.update_streaming(IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32), usize::MAX);
+        world.update_streaming(
+            IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32),
+            usize::MAX,
+        );
 
         let mut camera = ThirdPersonCamera::new();
         camera.pitch = 0.9; // regarde vers le haut : la caméra descend derrière et touche le sol
@@ -210,10 +214,16 @@ mod tests {
         camera.distance = 9.0;
         let anchor = Vec3::new(spawn.x, spawn.y + 1.0, spawn.z);
         let pose = camera.update(0.016, anchor, &world);
-        assert!(camera.distance < 9.0, "la caméra devrait être rapprochée : {}", camera.distance);
+        assert!(
+            camera.distance < 9.0,
+            "la caméra devrait être rapprochée : {}",
+            camera.distance
+        );
         assert!(camera.distance >= 0.35);
         // L'œil reste au-dessus du sol.
-        let ground_y = world.generator().height_at(pose.eye.x.floor() as i32, pose.eye.z.floor() as i32);
+        let ground_y = world
+            .generator()
+            .height_at(pose.eye.x.floor() as i32, pose.eye.z.floor() as i32);
         assert!(pose.eye.y > ground_y as f32, "l'œil est entré dans le sol");
     }
 

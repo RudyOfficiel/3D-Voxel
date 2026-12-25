@@ -40,12 +40,60 @@ pub struct MeshData {
 
 /// Géométrie d'une face de cube : normale et coins locaux (bas-gauche, bas-droite, haut-droite, haut-gauche).
 const BOX_FACES: [([f32; 3], [[f32; 3]; 4]); 6] = [
-    ([-1.0, 0.0, 0.0], [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]]),
-    ([1.0, 0.0, 0.0], [[1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]]),
-    ([0.0, -1.0, 0.0], [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]]),
-    ([0.0, 1.0, 0.0], [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]),
-    ([0.0, 0.0, -1.0], [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]]),
-    ([0.0, 0.0, 1.0], [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]]),
+    (
+        [-1.0, 0.0, 0.0],
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0],
+        ],
+    ),
+    (
+        [1.0, 0.0, 0.0],
+        [
+            [1.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+        ],
+    ),
+    (
+        [0.0, -1.0, 0.0],
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+    ),
+    (
+        [0.0, 1.0, 0.0],
+        [
+            [0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+    ),
+    (
+        [0.0, 0.0, -1.0],
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+    ),
+    (
+        [0.0, 0.0, 1.0],
+        [
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+    ),
 ];
 
 /// Teinte par orientation pour les boîtes d'entités (indexée : -X, +X, -Y, +Y, -Z, +Z).
@@ -60,7 +108,8 @@ impl MeshData {
     pub fn append(&mut self, other: &MeshData) {
         let base = self.vertices.len() as u32;
         self.vertices.extend_from_slice(&other.vertices);
-        self.indices.extend(other.indices.iter().map(|index| index + base));
+        self.indices
+            .extend(other.indices.iter().map(|index| index + base));
     }
 
     /// Ajoute une boîte texturée avec une seule tuile pour les six faces.
@@ -71,7 +120,9 @@ impl MeshData {
         let [u0, v0, u1, v1] = tile_uv(tile);
         let uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
         for (face_index, (normal, corners)) in BOX_FACES.iter().enumerate() {
-            let world_normal = model.transform_vector3(Vec3::from_array(*normal)).normalize_or_zero();
+            let world_normal = model
+                .transform_vector3(Vec3::from_array(*normal))
+                .normalize_or_zero();
             let start = self.vertices.len() as u32;
             for (i, corner) in corners.iter().enumerate() {
                 let local = min + (max - min) * Vec3::from_array(*corner);
@@ -132,7 +183,13 @@ impl GpuMesh {
     }
 
     /// Remplace le contenu du maillage (recrée les tampons si nécessaire).
-    pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, label: &str, mesh: &MeshData) {
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        mesh: &MeshData,
+    ) {
         let needed_vertices = (mesh.vertices.len().max(1) * size_of::<Vertex>()) as u64;
         let needed_indices = (mesh.indices.len().max(1) * size_of::<u32>()) as u64;
         if needed_vertices > self.vertex_capacity {
@@ -240,7 +297,12 @@ mod tests {
     #[test]
     fn push_box_produces_twenty_four_vertices_and_outward_winding() {
         let mut mesh = MeshData::default();
-        mesh.push_box(Mat4::IDENTITY, Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 1.0), 3);
+        mesh.push_box(
+            Mat4::IDENTITY,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 2.0, 1.0),
+            3,
+        );
         assert_eq!(mesh.vertices.len(), 24);
         assert_eq!(mesh.indices.len(), 36);
         for (tri_index, triangle) in mesh.indices.chunks_exact(3).enumerate() {
@@ -261,9 +323,18 @@ mod tests {
         let mut mesh = MeshData::default();
         let model = Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0))
             * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
-        mesh.push_box(model, Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5), 12);
+        mesh.push_box(
+            model,
+            Vec3::new(-0.5, 0.0, -0.5),
+            Vec3::new(0.5, 1.0, 0.5),
+            12,
+        );
         // Tous les sommets sont translatés de x=10 environ.
-        assert!(mesh.vertices.iter().all(|v| (v.position[0] - 10.0).abs() <= 0.75));
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|v| (v.position[0] - 10.0).abs() <= 0.75)
+        );
         // La normale +Z locale devient +X après rotation de +90° autour de Y.
         let has_plus_x = mesh
             .vertices

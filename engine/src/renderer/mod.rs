@@ -17,6 +17,7 @@ use winit::window::Window;
 use crate::core::{EngineError, Result};
 use crate::voxel::block::tile;
 use crate::voxel::chunk::{CHUNK_SIZE, ChunkPos};
+use crate::world::day_night::SkyState;
 use frustum::Frustum;
 use gpu::GpuContext;
 use mesh::{DynamicMesh, GpuMesh, MeshData};
@@ -26,20 +27,31 @@ pub use egui_host::{EguiHost, UiFrame};
 
 /// Format du tampon de profondeur.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Direction (normalisée à l'usage) du soleil : la lumière vient de ce vecteur.
-pub const SUN_DIRECTION: [f32; 3] = [0.45, 0.80, 0.35];
-/// Couleur linéaire de l'horizon (assortie au ciel et au brouillard).
-pub const HORIZON_COLOR: [f32; 3] = [0.62, 0.78, 0.90];
-
 /// Uniformes de la caméra et de l'ambiance pour une trame.
+///
+/// Doit rester identique à la struct `Camera` des shaders `sky.wgsl` et `scene.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct CameraUniform {
     view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
     camera_pos: [f32; 4],
+    /// Direction vers le soleil (xyz).
     sun_dir: [f32; 4],
+    /// Direction vers la lune (xyz).
+    moon_dir: [f32; 4],
+    /// Lumière directionnelle du soleil (rgb = teinte × intensité).
+    sun_color: [f32; 4],
+    /// Lumière directionnelle de la lune (rgb = teinte × intensité).
+    moon_color: [f32; 4],
+    ambient_color: [f32; 4],
     fog_color: [f32; 4],
+    /// x = début du brouillard, y = fin du brouillard.
     fog_params: [f32; 4],
+    sky_zenith: [f32; 4],
+    sky_horizon: [f32; 4],
+    /// x = étoiles, y = disque solaire, z = disque lunaire, w = lueur à l'horizon.
+    sky_params: [f32; 4],
 }
 
 /// Données de caméra et d'ambiance transmises au renderer.
@@ -47,22 +59,40 @@ struct CameraUniform {
 pub struct CameraFrame {
     pub view_proj: Mat4,
     pub eye: Vec3,
-    pub sun_dir: Vec3,
-    pub fog_color: [f32; 3],
+    /// Ambiance du cycle jour/nuit : soleil, lune, ciel et brouillard.
+    pub sky: SkyState,
     /// Distance où le brouillard commence.
     pub fog_start: f32,
     /// Distance où le brouillard est total.
     pub fog_end: f32,
 }
 
+fn rgba(color: [f32; 3], alpha: f32) -> [f32; 4] {
+    [color[0], color[1], color[2], alpha]
+}
+
 impl CameraFrame {
     fn to_uniform(self) -> CameraUniform {
+        let sky = self.sky;
         CameraUniform {
             view_proj: self.view_proj.to_cols_array_2d(),
+            inv_view_proj: self.view_proj.inverse().to_cols_array_2d(),
             camera_pos: [self.eye.x, self.eye.y, self.eye.z, 1.0],
-            sun_dir: [self.sun_dir.x, self.sun_dir.y, self.sun_dir.z, 0.0],
-            fog_color: [self.fog_color[0], self.fog_color[1], self.fog_color[2], 1.0],
+            sun_dir: rgba(sky.sun_dir, 0.0),
+            moon_dir: rgba(sky.moon_dir, 0.0),
+            sun_color: rgba(sky.sun_color, 1.0),
+            moon_color: rgba(sky.moon_color, 1.0),
+            ambient_color: rgba(sky.ambient_color, 1.0),
+            fog_color: rgba(sky.fog_color, 1.0),
             fog_params: [self.fog_start, self.fog_end, 0.0, 0.0],
+            sky_zenith: rgba(sky.sky_zenith, 1.0),
+            sky_horizon: rgba(sky.sky_horizon, 1.0),
+            sky_params: [
+                sky.star_intensity,
+                sky.sun_disc,
+                sky.moon_disc,
+                sky.horizon_glow,
+            ],
         }
     }
 }
@@ -208,11 +238,14 @@ impl Renderer {
 
     /// Enregistre l'atlas pour l'interface (vue non sRGB, format attendu par egui-wgpu).
     pub fn register_atlas_for_ui(&mut self) -> egui::TextureId {
-        let view = self.atlas.texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("atlas_ui"),
-            format: Some(wgpu::TextureFormat::Rgba8Unorm),
-            ..Default::default()
-        });
+        let view = self
+            .atlas
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor {
+                label: Some("atlas_ui"),
+                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                ..Default::default()
+            });
         self.ui_renderer
             .register_native_texture(&self.gpu.device, &view, wgpu::FilterMode::Nearest)
     }
@@ -313,6 +346,7 @@ impl Renderer {
 
         // Uniformes de caméra.
         let uniform = camera.to_uniform();
+        let clear_color = camera.sky.fog_color;
         self.gpu
             .queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -355,9 +389,9 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: HORIZON_COLOR[0] as f64,
-                            g: HORIZON_COLOR[1] as f64,
-                            b: HORIZON_COLOR[2] as f64,
+                            r: clear_color[0] as f64,
+                            g: clear_color[1] as f64,
+                            b: clear_color[2] as f64,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -376,8 +410,9 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            // 1. Ciel (sans profondeur).
+            // 1. Ciel (sans profondeur), dessiné avec les mêmes uniformes que la scène.
             pass.set_pipeline(&self.sky_pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.draw(0..3, 0..1);
 
             // 2. Scène voxel : seuls les chunks dans le champ de la caméra sont dessinés.
@@ -415,9 +450,11 @@ impl Renderer {
         }
 
         let command_buffer = encoder.finish();
-        self.gpu
-            .queue
-            .submit(extra_buffers.into_iter().chain(std::iter::once(command_buffer)));
+        self.gpu.queue.submit(
+            extra_buffers
+                .into_iter()
+                .chain(std::iter::once(command_buffer)),
+        );
         self.gpu.queue.present(surface_texture);
 
         self.finish_ui_textures(ui_frame.as_deref_mut());

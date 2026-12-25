@@ -189,11 +189,23 @@ pub fn mesh_chunk(
                     // Diagonale choisie pour éviter les artefacts d'occlusion ambiante.
                     let flip = ao_levels[0] + ao_levels[2] < ao_levels[1] + ao_levels[3];
                     if flip {
-                        mesh.indices
-                            .extend_from_slice(&[start + 1, start + 2, start + 3, start + 1, start + 3, start]);
+                        mesh.indices.extend_from_slice(&[
+                            start + 1,
+                            start + 2,
+                            start + 3,
+                            start + 1,
+                            start + 3,
+                            start,
+                        ]);
                     } else {
-                        mesh.indices
-                            .extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+                        mesh.indices.extend_from_slice(&[
+                            start,
+                            start + 1,
+                            start + 2,
+                            start,
+                            start + 2,
+                            start + 3,
+                        ]);
                     }
                 }
             }
@@ -302,7 +314,10 @@ mod tests {
             .filter(|v| v.normal == [0.0, 1.0, 0.0])
             .map(|v| v.shade)
             .fold(0.0f32, f32::max);
-        assert!(min_shade < 0.5, "un coin devrait être fortement assombri : {min_shade}");
+        assert!(
+            min_shade < 0.5,
+            "un coin devrait être fortement assombri : {min_shade}"
+        );
         assert!((max_shade - 1.0).abs() < 1e-6);
     }
 }

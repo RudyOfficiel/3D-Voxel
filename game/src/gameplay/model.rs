@@ -6,10 +6,12 @@ use aube_engine::renderer::mesh::MeshData;
 use aube_engine::voxel::block::tile;
 
 use crate::gameplay::creature::{Creature, CreatureKind};
-use crate::gameplay::drops::{ItemDrop, DROP_HEIGHT};
+use crate::gameplay::drops::{DROP_HEIGHT, ItemDrop};
 
 fn limb(base: Mat4, pivot: Vec3, angle: f32) -> Mat4 {
-    base * Mat4::from_translation(pivot) * Mat4::from_rotation_x(angle) * Mat4::from_translation(-pivot)
+    base * Mat4::from_translation(pivot)
+        * Mat4::from_rotation_x(angle)
+        * Mat4::from_translation(-pivot)
 }
 
 /// Construit le maillage d'une créature (Sylvain ou Roncier).
@@ -22,7 +24,9 @@ pub fn build_creature_mesh(mesh: &mut MeshData, creature: &Creature, time: f32) 
 
 /// Sylvain : cervidé paisible au pelage crème, au dos roux et aux bois clairs.
 fn build_sylvain(mesh: &mut MeshData, creature: &Creature, time: f32) {
-    let base = Mat4::from_translation(creature.position) * Mat4::from_rotation_y(-creature.yaw);
+    let base = Mat4::from_translation(creature.position)
+        * Mat4::from_rotation_y(-creature.yaw)
+        * Mat4::from_scale(Vec3::splat(creature.size_scale()));
     let speed = creature.move_amount.clamp(0.0, 1.3);
     let swing = creature.walk_phase.sin() * 0.65 * speed;
     let airborne = !creature.on_ground;
@@ -54,13 +58,27 @@ fn build_sylvain(mesh: &mut MeshData, creature: &Creature, time: f32) {
         );
     }
 
-    // Corps, dos roux, queue.
+    // Corps, dos roux, queue. La toison crème disparaît quelques instants après la tonte.
+    let has_wool = creature.wool_timer <= 0.0;
+    let body_tile = if has_wool {
+        tile::FUR_CREAM
+    } else {
+        tile::FUR_RUSSET
+    };
     mesh.push_box(
         body,
         Vec3::new(-0.24, 0.50, -0.42),
         Vec3::new(0.24, 0.98, 0.42),
-        tile::FUR_CREAM,
+        body_tile,
     );
+    if has_wool {
+        mesh.push_box(
+            body,
+            Vec3::new(-0.28, 0.58, -0.32),
+            Vec3::new(0.28, 0.92, 0.32),
+            tile::FUR_CREAM,
+        );
+    }
     mesh.push_box(
         body,
         Vec3::new(-0.20, 0.98, -0.28),
@@ -176,13 +194,19 @@ pub fn build_drop_mesh(mesh: &mut MeshData, drop: &ItemDrop, time: f32) {
 fn build_roncier(mesh: &mut MeshData, creature: &Creature, time: f32) {
     let speed = creature.move_amount.clamp(0.0, 1.3);
     let bob = (creature.walk_phase * 2.0).sin().abs() * 0.045 * speed;
-    let root = Mat4::from_translation(creature.position) * Mat4::from_rotation_y(-creature.yaw);
+    let root = Mat4::from_translation(creature.position)
+        * Mat4::from_rotation_y(-creature.yaw)
+        * Mat4::from_scale(Vec3::splat(creature.size_scale()));
     let base = root * Mat4::from_translation(Vec3::new(0.0, bob, 0.0));
     let swing = creature.walk_phase.sin() * 0.62 * speed;
     let airborne = !creature.on_ground;
 
     // Jambes courtes et griffues.
-    let (left_leg, right_leg) = if airborne { (0.5, -0.4) } else { (swing, -swing) };
+    let (left_leg, right_leg) = if airborne {
+        (0.5, -0.4)
+    } else {
+        (swing, -swing)
+    };
     for (lx, angle) in [(-0.20f32, left_leg), (0.20, right_leg)] {
         let model = limb(root, Vec3::new(lx, 0.50, 0.0), angle);
         mesh.push_box(
@@ -230,7 +254,12 @@ fn build_roncier(mesh: &mut MeshData, creature: &Creature, time: f32) {
     }
 
     // Tête encastrée vers l'avant, sourcils épineux, yeux ardents, mâchoire.
-    let head = base * Mat4::from_translation(Vec3::new(0.0, (time * 1.7 + creature.id as f32).sin() * 0.012, 0.0));
+    let head = base
+        * Mat4::from_translation(Vec3::new(
+            0.0,
+            (time * 1.7 + creature.id as f32).sin() * 0.012,
+            0.0,
+        ));
     mesh.push_box(
         head,
         Vec3::new(-0.26, 0.98, -0.64),
@@ -263,7 +292,11 @@ fn build_roncier(mesh: &mut MeshData, creature: &Creature, time: f32) {
     );
 
     // Longs bras griffus, tendus vers l'avant quand la créature poursuit.
-    let reach = if creature.kind.hostile() { 0.35 * speed.clamp(0.0, 1.0) } else { 0.0 };
+    let reach = if creature.kind.hostile() {
+        0.35 * speed.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let (left_arm, right_arm) = if airborne {
         (0.6, 0.6)
     } else {
@@ -316,14 +349,23 @@ mod tests {
             build_creature_mesh(&mut mesh, &creature, 0.0);
             assert!(!mesh.is_empty(), "{:?} sans géométrie", kind);
             assert_eq!(mesh.vertices.len() % 24, 0);
-            assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.vertices.len()));
+            assert!(
+                mesh.indices
+                    .iter()
+                    .all(|&i| (i as usize) < mesh.vertices.len())
+            );
         }
     }
 
     #[test]
     fn sylvain_head_stays_attached_to_the_body_over_time() {
         let mut rng = Rng::new(3);
-        let creature = Creature::new(1, CreatureKind::Sylvain, Vec3::new(0.0, 40.0, 0.0), &mut rng);
+        let creature = Creature::new(
+            1,
+            CreatureKind::Sylvain,
+            Vec3::new(0.0, 40.0, 0.0),
+            &mut rng,
+        );
         let top_at = |time: f32| {
             let mut mesh = MeshData::default();
             build_creature_mesh(&mut mesh, &creature, time);
@@ -346,6 +388,32 @@ mod tests {
     }
 
     #[test]
+    fn young_sylvain_is_smaller_than_an_adult() {
+        let mut rng = Rng::new(3);
+        let adult = Creature::new(
+            1,
+            CreatureKind::Sylvain,
+            Vec3::new(0.0, 40.0, 0.0),
+            &mut rng,
+        );
+        let young = Creature::new_young(2, Vec3::new(0.0, 40.0, 0.0), &mut rng);
+        let top = |creature: &Creature| {
+            let mut mesh = MeshData::default();
+            build_creature_mesh(&mut mesh, creature, 0.0);
+            mesh.vertices
+                .iter()
+                .map(|vertex| vertex.position[1])
+                .fold(f32::MIN, f32::max)
+        };
+        let adult_top = top(&adult);
+        let young_top = top(&young);
+        assert!(
+            young_top < adult_top - 0.5,
+            "petit : {young_top}, adulte : {adult_top}"
+        );
+    }
+
+    #[test]
     fn drop_mesh_is_a_small_cube_at_the_item_position() {
         let drop = ItemDrop {
             item: crate::inventory::ItemId::Planks,
@@ -359,10 +427,11 @@ mod tests {
         build_drop_mesh(&mut mesh, &drop, 1.5);
         assert!(!mesh.is_empty());
         assert_eq!(mesh.vertices.len(), 24);
-        assert!(mesh
-            .indices
-            .iter()
-            .all(|&i| (i as usize) < mesh.vertices.len()));
+        assert!(
+            mesh.indices
+                .iter()
+                .all(|&i| (i as usize) < mesh.vertices.len())
+        );
         for vertex in &mesh.vertices {
             let p = Vec3::from_array(vertex.position);
             assert!((p.x - 8.5).abs() < 0.3 && (p.z - 8.5).abs() < 0.3);

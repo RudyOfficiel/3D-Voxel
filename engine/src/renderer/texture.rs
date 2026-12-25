@@ -75,8 +75,7 @@ impl GpuTexture {
 
 #[inline]
 fn px_hash(x: u32, y: u32, tile_id: u32, salt: u32) -> u32 {
-    let mut h = x
-        .wrapping_mul(0x1657_4B0D)
+    let mut h = x.wrapping_mul(0x1657_4B0D)
         ^ y.wrapping_mul(0x27D4_EB2D)
         ^ tile_id.wrapping_mul(0x9E37_79B1)
         ^ salt.wrapping_mul(0x85EB_CA6B);
@@ -148,7 +147,11 @@ fn grass_top_color(x: u32, y: u32, tile_id: u32) -> [u8; 4] {
 fn stone_color(x: u32, y: u32, tile_id: u32) -> [u8; 4] {
     let base = [0.50, 0.51, 0.54];
     let n = px_hash(x, y, tile_id, 3);
-    let strata = if (y + px_hash(x / 3, y, tile_id, 9) / 400) % 5 == 0 { 0.93 } else { 1.0 };
+    let strata = if (y + px_hash(x / 3, y, tile_id, 9) / 400) % 5 == 0 {
+        0.93
+    } else {
+        1.0
+    };
     let factor = if n < 110 {
         0.78
     } else if n > 860 {
@@ -172,7 +175,9 @@ pub fn generate_atlas() -> Vec<u8> {
     use tile::*;
 
     // --- Blocs ---
-    paint_tile(&mut atlas, GRASS_TOP, |x, y| grass_top_color(x, y, GRASS_TOP as u32));
+    paint_tile(&mut atlas, GRASS_TOP, |x, y| {
+        grass_top_color(x, y, GRASS_TOP as u32)
+    });
     paint_tile(&mut atlas, GRASS_SIDE, |x, y| {
         let edge = 3 + (px_hash(x, 0, GRASS_SIDE as u32, 4) % 3) as u32;
         if y <= edge {
@@ -190,13 +195,28 @@ pub fn generate_atlas() -> Vec<u8> {
     paint_tile(&mut atlas, SAND, |x, y| {
         let base = [0.85, 0.77, 0.55];
         let n = px_hash(x, y, SAND as u32, 5);
-        shade(base, if n < 140 { 0.93 } else if n > 870 { 1.07 } else { 1.0 })
+        shade(
+            base,
+            if n < 140 {
+                0.93
+            } else if n > 870 {
+                1.07
+            } else {
+                1.0
+            },
+        )
     });
     paint_tile(&mut atlas, LOG_SIDE, |x, y| {
         let base = [0.40, 0.27, 0.16];
         let streak = (x + px_hash(x, y / 5, LOG_SIDE as u32, 6) % 3) % 4;
         let n = px_hash(x, y, LOG_SIDE as u32, 7);
-        let factor = if streak == 0 { 0.78 } else if n > 820 { 1.14 } else { 1.0 };
+        let factor = if streak == 0 {
+            0.78
+        } else if n > 820 {
+            1.14
+        } else {
+            1.0
+        };
         shade(base, factor)
     });
     paint_tile(&mut atlas, LOG_TOP, |x, y| {
@@ -206,7 +226,10 @@ pub fn generate_atlas() -> Vec<u8> {
         if ring > 6 {
             shade([0.36, 0.24, 0.14], 0.95)
         } else if (ring / 2) % 2 == 0 {
-            shade([0.70, 0.55, 0.34], 1.0 + px_hash(x, y, LOG_TOP as u32, 8) as f32 * 0.0002)
+            shade(
+                [0.70, 0.55, 0.34],
+                1.0 + px_hash(x, y, LOG_TOP as u32, 8) as f32 * 0.0002,
+            )
         } else {
             shade([0.55, 0.41, 0.24], 1.0)
         }
@@ -232,7 +255,16 @@ pub fn generate_atlas() -> Vec<u8> {
             shade([0.35, 0.24, 0.13], 0.95)
         } else {
             let base = [0.66, 0.49, 0.29];
-            shade(base, if n < 160 { 0.90 } else if n > 850 { 1.10 } else { 1.0 })
+            shade(
+                base,
+                if n < 160 {
+                    0.90
+                } else if n > 850 {
+                    1.10
+                } else {
+                    1.0
+                },
+            )
         }
     });
     paint_tile(&mut atlas, TABLE_TOP, |x, y| {
@@ -269,7 +301,16 @@ pub fn generate_atlas() -> Vec<u8> {
         } else if seam {
             shade([0.38, 0.27, 0.15], 1.0)
         } else {
-            shade([0.60, 0.44, 0.25], if n < 170 { 0.90 } else if n > 850 { 1.08 } else { 1.0 })
+            shade(
+                [0.60, 0.44, 0.25],
+                if n < 170 {
+                    0.90
+                } else if n > 850 {
+                    1.08
+                } else {
+                    1.0
+                },
+            )
         }
     });
     paint_tile(&mut atlas, BEDROCK, |x, y| {
@@ -289,12 +330,30 @@ pub fn generate_atlas() -> Vec<u8> {
     paint_tile(&mut atlas, SKIN, |x, y| {
         let n = px_hash(x, y, SKIN as u32, 20);
         let base = [0.84, 0.64, 0.48];
-        shade(base, if n < 120 { 0.95 } else if n > 900 { 1.04 } else { 1.0 })
+        shade(
+            base,
+            if n < 120 {
+                0.95
+            } else if n > 900 {
+                1.04
+            } else {
+                1.0
+            },
+        )
     });
     paint_tile(&mut atlas, HAIR, |x, y| {
         let n = px_hash(x, y / 2, HAIR as u32, 21);
         let base = [0.26, 0.17, 0.10];
-        shade(base, if n > 700 { 1.35 } else if n < 200 { 0.8 } else { 1.0 })
+        shade(
+            base,
+            if n > 700 {
+                1.35
+            } else if n < 200 {
+                0.8
+            } else {
+                1.0
+            },
+        )
     });
     paint_tile(&mut atlas, TUNIC, |x, y| {
         let trim = y == 0 || y == 1 || y == 14 || y == 15;
@@ -319,7 +378,16 @@ pub fn generate_atlas() -> Vec<u8> {
     });
     paint_tile(&mut atlas, TROUSERS, |x, y| {
         let n = px_hash(x, y, TROUSERS as u32, 24);
-        shade([0.31, 0.27, 0.23], if n < 170 { 0.88 } else if n > 880 { 1.10 } else { 1.0 })
+        shade(
+            [0.31, 0.27, 0.23],
+            if n < 170 {
+                0.88
+            } else if n > 880 {
+                1.10
+            } else {
+                1.0
+            },
+        )
     });
     paint_tile(&mut atlas, BOOTS, |x, y| {
         let sole = y >= 13;
@@ -342,12 +410,30 @@ pub fn generate_atlas() -> Vec<u8> {
     paint_tile(&mut atlas, FUR_CREAM, |x, y| {
         let n = px_hash(x, y, FUR_CREAM as u32, 30);
         let base = [0.87, 0.82, 0.70];
-        shade(base, if n < 180 { 0.92 } else if n > 860 { 1.05 } else { 1.0 })
+        shade(
+            base,
+            if n < 180 {
+                0.92
+            } else if n > 860 {
+                1.05
+            } else {
+                1.0
+            },
+        )
     });
     paint_tile(&mut atlas, FUR_RUSSET, |x, y| {
         let n = px_hash(x, y / 2, FUR_RUSSET as u32, 31);
         let base = [0.60, 0.36, 0.19];
-        shade(base, if n < 200 { 0.80 } else if n > 800 { 1.18 } else { 1.0 })
+        shade(
+            base,
+            if n < 200 {
+                0.80
+            } else if n > 800 {
+                1.18
+            } else {
+                1.0
+            },
+        )
     });
     paint_tile(&mut atlas, HOOF, |x, y| {
         let n = px_hash(x, y, HOOF as u32, 32);
@@ -464,7 +550,11 @@ pub fn generate_atlas() -> Vec<u8> {
     paint_tile(&mut atlas, WOOL, |x, y| {
         let n = px_hash(x, y, WOOL as u32, 64);
         let curl = (x / 3 + y / 3) % 2 == 0;
-        let base = if curl { [0.92, 0.88, 0.77] } else { [0.82, 0.77, 0.65] };
+        let base = if curl {
+            [0.92, 0.88, 0.77]
+        } else {
+            [0.82, 0.77, 0.65]
+        };
         shade(base, if n < 130 { 0.92 } else { 1.0 })
     });
     paint_tile(&mut atlas, SHARD, |x, y| {
@@ -477,6 +567,55 @@ pub fn generate_atlas() -> Vec<u8> {
             shade([0.88, 0.30, 0.24], 1.0)
         } else if shard {
             shade([0.42, 0.18, 0.52], 1.0 + n as f32 * 0.0002)
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, BERRIES, |x, y| {
+        let n = px_hash(x, y, BERRIES as u32, 66);
+        let berry = [(5i32, 7i32, 3i32), (10, 8, 3), (7, 11, 3)]
+            .iter()
+            .any(|&(cx, cy, r)| {
+                let dx = x as i32 - cx;
+                let dy = y as i32 - cy;
+                dx * dx + dy * dy <= r * r
+            });
+        let highlight = matches!((x, y), (4, 6) | (9, 7) | (6, 10));
+        let leaf = matches!((x, y), (8, 3) | (9, 3) | (10, 4) | (7, 4));
+        if highlight {
+            shade([0.98, 0.78, 0.80], 1.0)
+        } else if berry {
+            shade([0.62, 0.14, 0.30], if n < 200 { 0.86 } else { 1.0 })
+        } else if leaf {
+            shade([0.30, 0.56, 0.22], 1.0)
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, RAW_MEAT, |x, y| {
+        let n = px_hash(x, y, RAW_MEAT as u32, 67);
+        let dx = x as i32 - 7;
+        let dy = y as i32 - 8;
+        let meat = dx * dx / 16 + dy * dy / 9 <= 2 && !(x <= 1 || x >= 14);
+        let fat = meat && ((x + y) % 5 == 0);
+        if fat {
+            shade([0.94, 0.80, 0.74], 1.0)
+        } else if meat {
+            shade([0.72, 0.22, 0.24], if n < 180 { 0.86 } else { 1.0 })
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, COOKED_MEAT, |x, y| {
+        let n = px_hash(x, y, COOKED_MEAT as u32, 68);
+        let dx = x as i32 - 7;
+        let dy = y as i32 - 8;
+        let meat = dx * dx / 16 + dy * dy / 9 <= 2 && !(x <= 1 || x >= 14);
+        let grill = meat && ((x + y) % 4 == 1);
+        if grill {
+            shade([0.28, 0.14, 0.08], 1.0)
+        } else if meat {
+            shade([0.56, 0.32, 0.16], if n < 180 { 0.85 } else { 1.08 })
         } else {
             shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
         }
@@ -494,7 +633,10 @@ mod tests {
     fn atlas_has_expected_dimensions() {
         let atlas = generate_atlas();
         assert_eq!(atlas.len(), 128 * 128 * 4);
-        assert!(atlas.chunks_exact(4).all(|p| p[3] == 255), "toutes les tuiles sont opaques");
+        assert!(
+            atlas.chunks_exact(4).all(|p| p[3] == 255),
+            "toutes les tuiles sont opaques"
+        );
     }
 
     #[test]
@@ -535,8 +677,14 @@ mod tests {
             [atlas[i], atlas[i + 1], atlas[i + 2], atlas[i + 3]]
         };
         let dirt = sample(tile::DIRT);
-        assert!(dirt[0] > dirt[1] && dirt[1] > dirt[2], "terre brune : {dirt:?}");
+        assert!(
+            dirt[0] > dirt[1] && dirt[1] > dirt[2],
+            "terre brune : {dirt:?}"
+        );
         let grass = sample(tile::GRASS_TOP);
-        assert!(grass[1] > grass[0] && grass[1] > grass[2], "herbe verte : {grass:?}");
+        assert!(
+            grass[1] > grass[0] && grass[1] > grass[2],
+            "herbe verte : {grass:?}"
+        );
     }
 }

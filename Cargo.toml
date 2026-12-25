@@ -3,7 +3,7 @@ resolver = "3"
 members = ["engine", "game"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.2.0"
 edition = "2024"
 repository = "https://github.com/RudyOfficiel/3D-Voxel"
 authors = ["Aube Engine contributors"]
@@ -29,6 +29,9 @@ log = "0.4.35"
 env_logger = "0.11.13"
 thiserror = "2.0.21"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+# Audio (moteur) : lecture WAV uniquement, sans enregistrement ni décodeurs inutiles.
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav"] }
 
 # Génération procédurale.
 noise = "0.9.0"

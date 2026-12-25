@@ -18,12 +18,13 @@ suivant. Les fonctionnalités d'un jalon sont livrées ensemble, pas à moitié.
 
 ## v0.2.0 — Fondations de survie
 
-- [ ] Audio : pas, minage, pose, ambiance forestière, musiques ; module `engine::audio` (rodio).
-- [ ] Cycle jour/nuit et lumière dynamique (uniform soleil, ciel interpolé).
-- [ ] Faim, énergie, consommation de nourriture (baies, viande), régénération.
-- [ ] Élevage/harvest des Sylvains, apparition des Ronciers liée à la nuit.
-- [ ] Écran de paramètres : graphismes (distance, VSync, FOV), audio, commandes.
-- [ ] Menu de sélection des mondes avec vignettes et suppression confirmée.
+- [x] Audio : pas, minage, pose, ambiance forestière, musiques ; module `engine::audio` (rodio).
+- [x] Cycle jour/nuit et lumière dynamique (uniform soleil, ciel interpolé).
+- [x] Faim, énergie, consommation de nourriture (baies, viande), régénération.
+- [x] Élevage/harvest des Sylvains, apparition des Ronciers liée à la nuit.
+- [x] Écran de paramètres : graphismes (distance, VSync, FOV), audio, commandes.
+- [x] Menu de sélection des mondes avec vignettes et suppression confirmée.
+- [x] Compatibilité : les sauvegardes et configurations v0.1.x restent lisibles.
 
 ## v0.3.0 — Monde plus riche
 

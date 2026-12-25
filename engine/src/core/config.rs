@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::{EngineError, Result};
+use crate::world::day_night::{DEFAULT_DAY_LENGTH, DEFAULT_START_HOUR, WorldClock};
 
 /// Nom du fichier de configuration par défaut (dossier courant).
 pub const CONFIG_FILE_NAME: &str = "aube_config.toml";
@@ -64,12 +65,66 @@ impl Default for ControlsConfig {
     }
 }
 
+/// Réglages audio : volumes par catégorie (0..=1) et coupure de chaque catégorie.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// Volume général, appliqué à toutes les catégories.
+    pub master: f32,
+    /// Volume des musiques.
+    pub music: f32,
+    /// Volume des effets sonores (pas, minage, pose, créatures…).
+    pub sfx: f32,
+    /// Volume des ambiances (forêt, vent, nuit).
+    pub ambient: f32,
+    pub master_muted: bool,
+    pub music_muted: bool,
+    pub sfx_muted: bool,
+    pub ambient_muted: bool,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            master: 0.8,
+            music: 0.6,
+            sfx: 0.8,
+            ambient: 0.7,
+            master_muted: false,
+            music_muted: false,
+            sfx_muted: false,
+            ambient_muted: false,
+        }
+    }
+}
+
+/// Cycle jour/nuit du monde.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorldConfig {
+    /// Durée d'une journée complète en secondes réelles (bornée à 60..=7200).
+    pub day_length_seconds: f32,
+    /// Heure de départ d'un nouveau monde (0..24).
+    pub start_hour: f32,
+}
+
+impl Default for WorldConfig {
+    fn default() -> Self {
+        Self {
+            day_length_seconds: DEFAULT_DAY_LENGTH,
+            start_hour: DEFAULT_START_HOUR,
+        }
+    }
+}
+
 /// Configuration complète, chargée depuis `aube_config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct GameConfig {
     pub window: WindowConfig,
     pub graphics: GraphicsConfig,
+    pub audio: AudioConfig,
+    pub world: WorldConfig,
     pub controls: ControlsConfig,
 }
 
@@ -130,7 +185,24 @@ impl GameConfig {
         }
         self.graphics.render_distance = self.graphics.render_distance.clamp(2, 16);
         self.graphics.fov_degrees = self.graphics.fov_degrees.clamp(40.0, 110.0);
+        let audio_default = AudioConfig::default();
+        self.audio.master = sanitize_volume(self.audio.master, audio_default.master);
+        self.audio.music = sanitize_volume(self.audio.music, audio_default.music);
+        self.audio.sfx = sanitize_volume(self.audio.sfx, audio_default.sfx);
+        self.audio.ambient = sanitize_volume(self.audio.ambient, audio_default.ambient);
+        let clock = WorldClock::new(self.world.start_hour, self.world.day_length_seconds);
+        self.world.start_hour = clock.hour();
+        self.world.day_length_seconds = clock.day_length();
         self.controls.mouse_sensitivity = self.controls.mouse_sensitivity.clamp(0.0005, 0.02);
+    }
+}
+
+/// Borne un volume dans `0..=1` ; une valeur non finie revient à la valeur par défaut.
+fn sanitize_volume(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        fallback
     }
 }
 
@@ -170,6 +242,68 @@ mod tests {
         assert!(parsed.graphics.vsync);
     }
 
+    #[test]
+    fn old_config_without_audio_section_gets_audio_defaults() {
+        // Fichier écrit par la v0.1 : aucune section [audio].
+        let parsed: GameConfig = toml::from_str(
+            "[window]\nwidth = 1600\n\n[graphics]\nvsync = false\n\n[controls]\nmouse_sensitivity = 0.004\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.window.width, 1600);
+        assert!(!parsed.graphics.vsync);
+        assert_eq!(parsed.audio, AudioConfig::default());
+    }
+
+    #[test]
+    fn old_config_without_world_section_gets_day_cycle_defaults() {
+        // Fichier écrit par la v0.1.3 : aucune section [world].
+        let parsed: GameConfig = toml::from_str(
+            "[window]\nwidth = 1280\n\n[graphics]\nvsync = true\n\n[controls]\nmouse_sensitivity = 0.0026\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.world, WorldConfig::default());
+        assert_eq!(parsed.world.day_length_seconds, 900.0);
+        assert_eq!(parsed.world.start_hour, 8.0);
+    }
+
+    #[test]
+    fn world_cycle_settings_are_sanitized() {
+        let mut config = GameConfig::default();
+        config.world.day_length_seconds = 5.0;
+        config.world.start_hour = 25.0;
+        config.sanitize();
+        assert_eq!(config.world.day_length_seconds, 60.0);
+        assert_eq!(config.world.start_hour, 1.0);
+
+        config.world.day_length_seconds = f32::NAN;
+        config.world.start_hour = f32::INFINITY;
+        config.sanitize();
+        assert_eq!(config.world, WorldConfig::default());
+
+        config.world.day_length_seconds = 120.0;
+        config.world.start_hour = 23.5;
+        let text = toml::to_string_pretty(&config).unwrap();
+        let reparsed: GameConfig = toml::from_str(&text).unwrap();
+        assert_eq!(reparsed.world.day_length_seconds, 120.0);
+        assert_eq!(reparsed.world.start_hour, 23.5);
+    }
+
+    #[test]
+    fn audio_volumes_are_clamped_and_nan_gets_defaults() {
+        let mut config = GameConfig::default();
+        config.audio.master = 5.0;
+        config.audio.music = -2.0;
+        config.audio.sfx = f32::NAN;
+        config.audio.ambient = f32::INFINITY;
+        config.audio.sfx_muted = true;
+        config.sanitize();
+        assert_eq!(config.audio.master, 1.0);
+        assert_eq!(config.audio.music, 0.0);
+        assert_eq!(config.audio.sfx, AudioConfig::default().sfx);
+        assert_eq!(config.audio.ambient, AudioConfig::default().ambient);
+        assert!(config.audio.sfx_muted);
+    }
+
     struct TempDir(std::path::PathBuf);
 
     impl TempDir {
@@ -203,7 +337,10 @@ mod tests {
         // Premier lancement : le fichier est écrit avec les valeurs par défaut.
         let first = GameConfig::load_or_create(&path);
         assert_eq!(first, GameConfig::default());
-        assert!(path.exists(), "le fichier doit être créé au premier lancement");
+        assert!(
+            path.exists(),
+            "le fichier doit être créé au premier lancement"
+        );
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("render_distance = 6"), "{text}");
         assert!(text.contains("title = \"Astralith\""), "{text}");

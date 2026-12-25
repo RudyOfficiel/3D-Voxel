@@ -23,9 +23,9 @@ impl GpuContext {
     /// crée le device et configure la surface (format sRGB si possible).
     pub fn new(window: Arc<Window>, vsync: bool) -> Result<Self> {
         let instance = wgpu::Instance::default();
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|err| EngineError::Render(format!("création de la surface impossible : {err}")))?;
+        let surface = instance.create_surface(window.clone()).map_err(|err| {
+            EngineError::Render(format!("création de la surface impossible : {err}"))
+        })?;
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -33,7 +33,9 @@ impl GpuContext {
             force_fallback_adapter: false,
             ..Default::default()
         }))
-        .map_err(|err| EngineError::Render(format!("aucun adaptateur graphique compatible : {err}")))?;
+        .map_err(|err| {
+            EngineError::Render(format!("aucun adaptateur graphique compatible : {err}"))
+        })?;
 
         let adapter_info = adapter.get_info();
         log::info!(
@@ -56,9 +58,16 @@ impl GpuContext {
         let height = size.height.max(1);
         let mut config = surface
             .get_default_config(&adapter, width, height)
-            .ok_or_else(|| EngineError::Render("la surface ne prend en charge aucune configuration".into()))?;
+            .ok_or_else(|| {
+                EngineError::Render("la surface ne prend en charge aucune configuration".into())
+            })?;
         let capabilities = surface.get_capabilities(&adapter);
-        if let Some(srgb) = capabilities.formats.iter().copied().find(|format| format.is_srgb()) {
+        if let Some(srgb) = capabilities
+            .formats
+            .iter()
+            .copied()
+            .find(|format| format.is_srgb())
+        {
             config.format = srgb;
         }
         config.present_mode = if vsync {
@@ -106,7 +115,10 @@ impl GpuContext {
 
     /// Résumé lisible de l'adaptateur (HUD de débogage).
     pub fn adapter_label(&self) -> String {
-        format!("{} ({:?})", self.adapter_info.name, self.adapter_info.backend)
+        format!(
+            "{} ({:?})",
+            self.adapter_info.name, self.adapter_info.backend
+        )
     }
 
     /// Change le mode de présentation (VSync) à chaud.

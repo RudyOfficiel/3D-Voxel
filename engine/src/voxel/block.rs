@@ -105,9 +105,12 @@ pub mod tile {
     pub const SWORD: u8 = 31;
     pub const WOOL: u8 = 32;
     pub const SHARD: u8 = 33;
+    pub const BERRIES: u8 = 34;
+    pub const RAW_MEAT: u8 = 35;
+    pub const COOKED_MEAT: u8 = 36;
 
     /// Nombre de tuiles peintes dans l'atlas.
-    pub const TILE_COUNT: u8 = 34;
+    pub const TILE_COUNT: u8 = 37;
 
     /// Dimensions de l'atlas.
     pub const ATLAS_COLS: u32 = 8;

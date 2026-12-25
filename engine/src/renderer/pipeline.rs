@@ -105,10 +105,11 @@ pub fn create_scene_pipelines(
     });
 
     // Pipeline du ciel (plein écran, sans écriture de profondeur, dessiné en premier).
+    // Il lit les mêmes uniformes de caméra et d'ambiance que la scène.
     let sky_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/sky.wgsl"));
     let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("sky_layout"),
-        bind_group_layouts: &[],
+        bind_group_layouts: &[Some(&camera_layout)],
         immediate_size: 0,
     });
     let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

@@ -13,6 +13,7 @@ use aube_engine::voxel::block::Block;
 use aube_engine::world::World;
 
 use crate::inventory::{Inventory, ItemId};
+use crate::survival::Survival;
 
 /// Demi-largeur de la boîte de collision du joueur (blocs).
 pub const PLAYER_HALF_WIDTH: f32 = 0.3;
@@ -33,6 +34,16 @@ pub const TERMINAL_SPEED: f32 = 48.0;
 /// Santé maximale.
 pub const MAX_HEALTH: f32 = 10.0;
 
+/// Faim par défaut des anciennes sauvegardes (sans champ `hunger`).
+fn full_hunger() -> f32 {
+    crate::survival::MAX_HUNGER
+}
+
+/// Énergie par défaut des anciennes sauvegardes (sans champ `energy`).
+fn full_energy() -> f32 {
+    crate::survival::MAX_ENERGY
+}
+
 /// État du joueur tel qu'enregistré dans `player.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerSave {
@@ -42,6 +53,12 @@ pub struct PlayerSave {
     pub selected: usize,
     pub spawn: [f32; 3],
     pub inventory: Inventory,
+    /// Faim (0..100), ajoutée en v0.2.0 ; absente des sauvegardes v0.1.x ({défaut : 100}).
+    #[serde(default = "full_hunger")]
+    pub hunger: f32,
+    /// Énergie (0..100), ajoutée en v0.2.0 ; absente des sauvegardes v0.1.x ({défaut : 100}).
+    #[serde(default = "full_energy")]
+    pub energy: f32,
 }
 
 /// Joueur contrôlé par le clavier et la souris.
@@ -54,6 +71,8 @@ pub struct Player {
     pub yaw: f32,
     pub on_ground: bool,
     pub health: f32,
+    /// Faim et énergie (survie).
+    pub survival: Survival,
     pub inventory: Inventory,
     /// Case sélectionnée sur la barre rapide (0..9).
     pub selected: usize,
@@ -82,6 +101,7 @@ impl Player {
             yaw: 0.0,
             on_ground: false,
             health: MAX_HEALTH,
+            survival: Survival::new(),
             inventory: Inventory::new(),
             selected: 0,
             walk_phase: 0.0,
@@ -111,6 +131,7 @@ impl Player {
             MAX_HEALTH
         };
         player.selected = save.selected.min(crate::inventory::HOTBAR_SIZE - 1);
+        player.survival = Survival::from_values(save.hunger, save.energy);
         player.inventory = save.inventory.sanitized();
         player
     }
@@ -123,6 +144,8 @@ impl Player {
             selected: self.selected,
             spawn: self.spawn.to_array(),
             inventory: self.inventory.clone(),
+            hunger: self.survival.hunger,
+            energy: self.survival.energy,
         }
     }
 
@@ -141,7 +164,9 @@ impl Player {
 
     /// Objet actuellement tenu en main.
     pub fn held_item(&self) -> Option<ItemId> {
-        self.inventory.selected(self.selected).map(|stack| stack.item)
+        self.inventory
+            .selected(self.selected)
+            .map(|stack| stack.item)
     }
 
     /// Durée nécessaire pour casser un bloc avec l'objet tenu (secondes).
@@ -188,14 +213,19 @@ impl Player {
         self.attack_anim = (self.attack_anim - dt * 5.0).max(0.0);
 
         // Direction souhaitée, relative à la caméra.
-        let axes = if lock { input.movement_axes() } else { Vec2::ZERO };
+        let axes = if lock {
+            input.movement_axes()
+        } else {
+            Vec2::ZERO
+        };
         let mut wish = flat_forward(camera_yaw) * axes.y + flat_right(camera_yaw) * axes.x;
         if wish.length_squared() > 1.0 {
             wish = wish.normalize();
         }
-        let sprinting = lock
+        let wants_sprint = lock
             && axes.y > 0.0
             && (input.is_key_down(KeyCode::ShiftLeft) || input.is_key_down(KeyCode::ShiftRight));
+        let sprinting = wants_sprint && self.survival.allows_sprint();
         let target_speed = if sprinting { SPRINT_SPEED } else { WALK_SPEED };
         let target = wish * target_speed;
 
@@ -246,6 +276,11 @@ impl Player {
             self.walk_phase += horizontal_speed * dt * 2.1;
         }
 
+        // Survie : la faim baisse avec le temps et la course ; l'énergie suit l'effort.
+        if lock {
+            self.survival.update(dt, sprinting, &mut self.health);
+        }
+
         // Sécurité : chute hors du monde.
         if self.position.y < -24.0 {
             self.respawn(self.spawn);
@@ -277,6 +312,7 @@ impl Player {
         self.spawn = spawn;
         self.velocity = Vec3::ZERO;
         self.health = MAX_HEALTH;
+        self.survival = Survival::new();
         self.invulnerable = 1.5;
         self.hurt_flash = 0.0;
         self.attack_anim = 0.0;
@@ -293,7 +329,10 @@ mod tests {
     fn test_world() -> World {
         let mut world = World::new("test", 2026, 2);
         let spawn = world.spawn_point();
-        world.update_streaming(IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32), usize::MAX);
+        world.update_streaming(
+            IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32),
+            usize::MAX,
+        );
         world
     }
 
@@ -310,7 +349,11 @@ mod tests {
         }
         assert!(player.on_ground, "le joueur doit atterrir");
         let ground_y = world.generator().height_at(8, 8) as f32 + 1.0;
-        assert!((player.position.y - ground_y).abs() < 0.05, "y = {}", player.position.y);
+        assert!(
+            (player.position.y - ground_y).abs() < 0.05,
+            "y = {}",
+            player.position.y
+        );
 
         // Avance vers -Z (lacet caméra = 0).
         let start_z = player.position.z;
@@ -318,7 +361,11 @@ mod tests {
         for _ in 0..60 {
             player.update(1.0 / 60.0, &input, true, 0.0, &world);
         }
-        assert!(player.position.z < start_z - 2.0, "z = {}", player.position.z);
+        assert!(
+            player.position.z < start_z - 2.0,
+            "z = {}",
+            player.position.z
+        );
         assert!(player.move_amount > 0.5);
         assert!(player.attack_damage() > 0.0);
     }
@@ -341,7 +388,10 @@ mod tests {
         }
         let walk_speed = Vec2::new(walker.velocity.x, walker.velocity.z).length();
         let sprint_speed = Vec2::new(sprinter.velocity.x, sprinter.velocity.z).length();
-        assert!(sprint_speed > walk_speed + 0.5, "{sprint_speed} vs {walk_speed}");
+        assert!(
+            sprint_speed > walk_speed + 0.5,
+            "{sprint_speed} vs {walk_speed}"
+        );
     }
 
     #[test]
@@ -378,7 +428,10 @@ mod tests {
         let spawn = Vec3::new(8.5, 40.0, 8.5);
         let mut player = Player::new(spawn);
         assert!(player.take_damage(4.0, spawn + Vec3::new(1.0, 0.0, 0.0)));
-        assert!(!player.take_damage(4.0, spawn), "invulnérable juste après un coup");
+        assert!(
+            !player.take_damage(4.0, spawn),
+            "invulnérable juste après un coup"
+        );
         assert_eq!(player.health, 6.0);
         assert!(player.take_damage(100.0, spawn + Vec3::new(0.0, 0.0, 1.0)) == false);
         player.invulnerable = 0.0;
@@ -396,9 +449,15 @@ mod tests {
         save.spawn = [0.0, f32::NEG_INFINITY, 0.0];
         save.yaw = f32::NAN;
         save.health = 999.0;
+        save.hunger = 999.0;
+        save.energy = -4.0;
         save.selected = 40;
-        save.inventory.set_slot(0, Some(crate::inventory::ItemStack::new(ItemId::Dirt, 500)));
-        save.inventory.set_slot(1, Some(crate::inventory::ItemStack::new(ItemId::StoneAxe, 9)));
+        save.inventory
+            .set_slot(0, Some(crate::inventory::ItemStack::new(ItemId::Dirt, 500)));
+        save.inventory.set_slot(
+            1,
+            Some(crate::inventory::ItemStack::new(ItemId::StoneAxe, 9)),
+        );
         let player = Player::from_save(save);
         assert!(player.position.is_finite());
         assert!(player.spawn.is_finite());
@@ -406,8 +465,13 @@ mod tests {
         assert_eq!(player.spawn, Vec3::ZERO);
         assert_eq!(player.yaw, 0.0);
         assert_eq!(player.health, MAX_HEALTH);
+        assert_eq!(player.survival.hunger, crate::survival::MAX_HUNGER);
+        assert_eq!(player.survival.energy, 0.0);
         assert_eq!(player.selected, crate::inventory::HOTBAR_SIZE - 1);
-        assert_eq!(player.inventory.count_item(ItemId::Dirt), crate::inventory::MAX_STACK);
+        assert_eq!(
+            player.inventory.count_item(ItemId::Dirt),
+            crate::inventory::MAX_STACK
+        );
         assert_eq!(player.inventory.count_item(ItemId::StoneAxe), 1);
 
         // Santé négative ou non finie : bornée ou valeur par défaut.
@@ -424,6 +488,7 @@ mod tests {
         player.position = Vec3::new(4.5, 30.0, -2.5);
         player.selected = 3;
         player.health = 7.5;
+        player.survival = Survival::from_values(42.0, 18.5);
         player.inventory.add_item(ItemId::Planks, 10);
         player.inventory.add_item(ItemId::StoneAxe, 1);
         let save = player.to_save();
@@ -433,8 +498,67 @@ mod tests {
         assert_eq!(restored.position, player.position);
         assert_eq!(restored.selected, 3);
         assert_eq!(restored.health, 7.5);
+        assert_eq!(restored.survival.hunger, 42.0);
+        assert_eq!(restored.survival.energy, 18.5);
         assert_eq!(restored.inventory.count_item(ItemId::Planks), 10);
         assert_eq!(restored.inventory.count_item(ItemId::StoneAxe), 1);
+    }
+
+    #[test]
+    fn old_save_without_survival_uses_full_hunger_and_energy() {
+        let mut player = Player::new(Vec3::new(1.0, 2.0, 3.0));
+        player.health = 8.0;
+        player.inventory.add_item(ItemId::Planks, 3);
+        let mut value = serde_json::to_value(player.to_save()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        assert!(object.remove("hunger").is_some());
+        assert!(object.remove("energy").is_some());
+        let save: PlayerSave = serde_json::from_value(value).unwrap();
+        let restored = Player::from_save(save);
+        assert_eq!(restored.health, 8.0);
+        assert_eq!(restored.inventory.count_item(ItemId::Planks), 3);
+        assert_eq!(restored.survival.hunger, crate::survival::MAX_HUNGER);
+        assert_eq!(restored.survival.energy, crate::survival::MAX_ENERGY);
+    }
+
+    #[test]
+    fn sprint_stops_when_energy_runs_out() {
+        let world = test_world();
+        let spawn = world.spawn_point();
+        let mut player = Player::new(spawn);
+        player.survival = Survival::from_values(100.0, 20.0);
+        let mut input = InputState::new();
+        input.set_key(KeyCode::KeyW, true);
+        input.set_key(KeyCode::ShiftLeft, true);
+        for _ in 0..30 {
+            player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        let sprint_speed = Vec2::new(player.velocity.x, player.velocity.z).length();
+        assert!(
+            sprint_speed > WALK_SPEED + 1.0,
+            "vitesse de course : {sprint_speed}"
+        );
+        assert!(player.survival.energy < 20.0);
+        // Continue jusqu'à l'épuisement complet.
+        let mut emptied = false;
+        for _ in 0..600 {
+            player.update(1.0 / 60.0, &input, true, 0.0, &world);
+            if player.survival.energy <= 0.0 {
+                emptied = true;
+                break;
+            }
+        }
+        assert!(emptied, "l'énergie doit finir par s'épuiser");
+        assert!(!player.survival.allows_sprint());
+        // Après l'épuisement, le joueur ralentit au pas.
+        for _ in 0..30 {
+            player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        let walk_speed = Vec2::new(player.velocity.x, player.velocity.z).length();
+        assert!(
+            walk_speed < SPRINT_SPEED - 0.5,
+            "le joueur ne doit plus courir : {walk_speed}"
+        );
     }
 
     #[test]
@@ -443,9 +567,18 @@ mod tests {
         let bare_stone = player.mining_time_for(Block::Stone);
         let bare_log = player.mining_time_for(Block::Log);
         let sword_damage = player.attack_damage();
-        player.inventory.set_slot(0, Some(crate::inventory::ItemStack::new(ItemId::StonePickaxe, 1)));
-        player.inventory.set_slot(1, Some(crate::inventory::ItemStack::new(ItemId::StoneAxe, 1)));
-        player.inventory.set_slot(2, Some(crate::inventory::ItemStack::new(ItemId::StoneSword, 1)));
+        player.inventory.set_slot(
+            0,
+            Some(crate::inventory::ItemStack::new(ItemId::StonePickaxe, 1)),
+        );
+        player.inventory.set_slot(
+            1,
+            Some(crate::inventory::ItemStack::new(ItemId::StoneAxe, 1)),
+        );
+        player.inventory.set_slot(
+            2,
+            Some(crate::inventory::ItemStack::new(ItemId::StoneSword, 1)),
+        );
         player.selected = 0;
         assert!(player.mining_time_for(Block::Stone) < bare_stone);
         assert!(player.mining_time_for(Block::Stone) <= player.mining_time_for(Block::Dirt) * 1.5);

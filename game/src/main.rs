@@ -4,13 +4,18 @@
 
 // Pas de fenêtre de console dans l'exécutable de release Windows (double-clic) ; en debug, la
 // console reste disponible pour les journaux.
-#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
 mod app;
+mod audio;
 mod crafting;
 mod gameplay;
 mod inventory;
 mod player;
+mod survival;
 mod ui;
 
 use std::path::PathBuf;
@@ -41,7 +46,7 @@ COMMANDES EN JEU :
     Maj                  Courir
     Espace               Sauter
     Clic gauche          Casser un bloc (maintenir) / attaquer une créature
-    Clic droit           Poser l'objet sélectionné
+    Clic droit           Poser un bloc, manger, nourrir un Sylvain (baies) ou le tondre
     1 à 9                Choisir une case de la barre rapide
     E                    Inventaire et artisanat
     Échap                Pause

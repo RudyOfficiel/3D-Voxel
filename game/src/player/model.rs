@@ -9,7 +9,9 @@ use crate::player::Player;
 
 /// Transforme un membre en rotation autour de son pivot (dans l'espace du modèle).
 fn limb_transform(base: Mat4, pivot: Vec3, angle: f32) -> Mat4 {
-    base * Mat4::from_translation(pivot) * Mat4::from_rotation_x(angle) * Mat4::from_translation(-pivot)
+    base * Mat4::from_translation(pivot)
+        * Mat4::from_rotation_x(angle)
+        * Mat4::from_translation(-pivot)
 }
 
 /// Construit le maillage du joueur : veilleur de l'aube (tunique bleue, écharpe orangée, cheveux bruns).
@@ -19,14 +21,25 @@ pub fn build_player_mesh(mesh: &mut MeshData, player: &Player, time: f32) {
     let speed = player.move_amount.clamp(0.0, 1.4);
     let swing = player.walk_phase.sin() * 0.72 * speed;
     let airborne = !player.on_ground;
-    let lean = if speed > 1.02 && player.on_ground { 0.09 } else { 0.0 };
+    let lean = if speed > 1.02 && player.on_ground {
+        0.09
+    } else {
+        0.0
+    };
 
     // Le haut du corps s'incline légèrement vers l'avant en courant.
     let hips = Vec3::new(0.0, 0.72, 0.0);
-    let upper = base * Mat4::from_translation(hips) * Mat4::from_rotation_x(-lean) * Mat4::from_translation(-hips);
+    let upper = base
+        * Mat4::from_translation(hips)
+        * Mat4::from_rotation_x(-lean)
+        * Mat4::from_translation(-hips);
 
     // --- Jambes ---
-    let (left_leg_angle, right_leg_angle) = if airborne { (0.45, -0.35) } else { (swing, -swing) };
+    let (left_leg_angle, right_leg_angle) = if airborne {
+        (0.45, -0.35)
+    } else {
+        (swing, -swing)
+    };
     let left_leg = limb_transform(base, Vec3::new(-0.13, 0.72, 0.0), left_leg_angle);
     let right_leg = limb_transform(base, Vec3::new(0.13, 0.72, 0.0), right_leg_angle);
     for (model, min_x, max_x) in [(left_leg, -0.23, -0.03), (right_leg, 0.03, 0.23)] {
@@ -146,7 +159,11 @@ mod tests {
         let mut mesh_idle = MeshData::default();
         build_player_mesh(&mut mesh_idle, &idle, 0.0);
         assert!(!mesh_idle.is_empty());
-        assert_eq!(mesh_idle.vertices.len() % 24, 0, "les boîtes font 24 sommets");
+        assert_eq!(
+            mesh_idle.vertices.len() % 24,
+            0,
+            "les boîtes font 24 sommets"
+        );
 
         let mut walking = idle.clone();
         walking.move_amount = 1.0;

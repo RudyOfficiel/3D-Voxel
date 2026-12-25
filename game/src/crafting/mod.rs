@@ -58,7 +58,7 @@ impl Recipe {
 }
 
 /// Toutes les recettes connues, dans l'ordre d'affichage.
-pub const RECIPES: [Recipe; 6] = [
+pub const RECIPES: [Recipe; 7] = [
     Recipe {
         output: ItemStack::new(ItemId::Planks, 4),
         inputs: &[(ItemId::Log, 1)],
@@ -87,6 +87,11 @@ pub const RECIPES: [Recipe; 6] = [
     Recipe {
         output: ItemStack::new(ItemId::StoneSword, 1),
         inputs: &[(ItemId::Stone, 2), (ItemId::Stick, 1)],
+        requires_workbench: true,
+    },
+    Recipe {
+        output: ItemStack::new(ItemId::CookedMeat, 1),
+        inputs: &[(ItemId::RawMeat, 1)],
         requires_workbench: true,
     },
 ];
@@ -120,7 +125,11 @@ mod tests {
         assert!(axe.requires_workbench);
         assert!(!axe.can_craft(&inventory, false));
         assert!(!axe.craft(&mut inventory, false));
-        assert_eq!(inventory.count_item(ItemId::Stone), 6, "aucun ingrédient ne doit être consommé");
+        assert_eq!(
+            inventory.count_item(ItemId::Stone),
+            6,
+            "aucun ingrédient ne doit être consommé"
+        );
 
         assert!(axe.craft(&mut inventory, true));
         assert_eq!(inventory.count_item(ItemId::StoneAxe), 1);
@@ -139,7 +148,11 @@ mod tests {
         tight.set_slot(35, Some(ItemStack::new(ItemId::Planks, 64)));
         assert!(!RECIPES[1].can_craft(&tight, false));
         assert!(!RECIPES[1].craft(&mut tight, false));
-        assert_eq!(tight.count_item(ItemId::Planks), 64, "aucun ingrédient ne doit être consommé");
+        assert_eq!(
+            tight.count_item(ItemId::Planks),
+            64,
+            "aucun ingrédient ne doit être consommé"
+        );
         assert_eq!(tight.count_item(ItemId::Stick), 0);
 
         // Avec seulement 2 planches dans la dernière case, la case se libère : succès.
@@ -147,6 +160,19 @@ mod tests {
         assert!(RECIPES[1].craft(&mut tight, false));
         assert_eq!(tight.count_item(ItemId::Planks), 0);
         assert_eq!(tight.count_item(ItemId::Stick), 4);
+    }
+
+    #[test]
+    fn cooking_meat_needs_a_workbench() {
+        let mut inventory = inventory_with(&[(ItemId::RawMeat, 1)]);
+        let recipe = &RECIPES[6];
+        assert!(recipe.requires_workbench);
+        assert!(!recipe.craft(&mut inventory, false));
+        assert_eq!(inventory.count_item(ItemId::RawMeat), 1);
+        assert!(recipe.craft(&mut inventory, true));
+        assert_eq!(inventory.count_item(ItemId::RawMeat), 0);
+        assert_eq!(inventory.count_item(ItemId::CookedMeat), 1);
+        assert!(!recipe.craft(&mut inventory, true));
     }
 
     #[test]

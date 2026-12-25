@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use glam::IVec3;
 use noise::{NoiseFn, Perlin};
 
-use crate::core::rng::{hash2, hash3, hash_unit};
+use crate::core::rng::{hash_unit, hash2, hash3};
 use crate::voxel::block::{Block, BlockId};
 use crate::voxel::chunk::{CHUNK_SIZE, CHUNK_SIZE_I, Chunk, ChunkPos};
 
@@ -330,7 +330,10 @@ mod tests {
         for z in (-200..200).step_by(7) {
             for x in (-200..200).step_by(7) {
                 let h = generator.height_at(x, z);
-                assert!((4..=MAX_SURFACE_HEIGHT).contains(&h), "hauteur {h} hors bornes");
+                assert!(
+                    (4..=MAX_SURFACE_HEIGHT).contains(&h),
+                    "hauteur {h} hors bornes"
+                );
                 min = min.min(h);
                 max = max.max(h);
             }
@@ -403,8 +406,10 @@ mod tests {
                             let local_x = tx.rem_euclid(CHUNK_SIZE_I);
                             if local_x == 0 || local_x == 1 {
                                 let top = tree.base_y + tree.trunk;
-                                let left = generator.generate_chunk(ChunkPos::from_world(tx - 1, top, tz).0);
-                                let right = generator.generate_chunk(ChunkPos::from_world(tx, top, tz).0);
+                                let left = generator
+                                    .generate_chunk(ChunkPos::from_world(tx - 1, top, tz).0);
+                                let right =
+                                    generator.generate_chunk(ChunkPos::from_world(tx, top, tz).0);
                                 let has_left_leaves = left.non_air_count() > 0;
                                 let has_right_leaves = right.non_air_count() > 0;
                                 if has_left_leaves && has_right_leaves {
@@ -419,6 +424,9 @@ mod tests {
                 }
             }
         }
-        assert!(checked >= 1, "aucun arbre à cheval sur une frontière trouvé");
+        assert!(
+            checked >= 1,
+            "aucun arbre à cheval sur une frontière trouvé"
+        );
     }
 }

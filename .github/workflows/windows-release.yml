@@ -58,13 +58,14 @@ jobs:
 
             Le jeu crée ses sauvegardes dans le dossier `saves` et sa configuration dans `aube_config.toml`,
             dans le dossier courant (à côté de l'exécutable si vous le lancez par double-clic).
+            Les sauvegardes des versions précédentes restent lisibles.
 
             ## Commandes
             - ZQSD (AZERTY) ou WASD (QWERTY) : se déplacer
             - Souris : regarder autour du personnage ; molette : zoomer
             - Maj : courir ; Espace : sauter
             - Clic gauche : casser un bloc ou attaquer (maintenir pour miner)
-            - Clic droit : poser le bloc sélectionné ; touches 1 à 9 : barre rapide
+            - Clic droit : poser, manger, nourrir un Sylvain (baies) ou le tondre ; touches 1 à 9 : barre rapide
             - E : inventaire et artisanat ; Échap : pause ; F11 : plein écran
           files: target/release/astralith.exe
           fail_on_unmatched_files: true

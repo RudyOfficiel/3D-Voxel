@@ -1,5 +1,6 @@
 //! Monde voxel : chunks chargés, streaming autour du joueur, modifications persistantes.
 
+pub mod day_night;
 pub mod generator;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -418,10 +419,12 @@ mod tests {
         assert!(expected > 0);
         assert_eq!(result.loaded.len(), expected);
         assert_eq!(world.loaded_chunk_count(), expected);
-        assert!(result
-            .loaded
-            .iter()
-            .all(|pos| world.chunk(*pos).is_some_and(|chunk| !chunk.is_empty())));
+        assert!(
+            result
+                .loaded
+                .iter()
+                .all(|pos| world.chunk(*pos).is_some_and(|chunk| !chunk.is_empty()))
+        );
         assert!(result.unloaded.is_empty());
         assert!(world.is_streaming_idle());
     }
@@ -438,18 +441,26 @@ mod tests {
         let mut loaded = first.loaded.clone();
         loaded.sort();
         column.sort();
-        assert_eq!(loaded, column, "seuls les chunks non vides de la colonne centrale sont chargés");
+        assert_eq!(
+            loaded, column,
+            "seuls les chunks non vides de la colonne centrale sont chargés"
+        );
         assert!(first.loaded.contains(&center_chunk));
         assert!(!world.is_streaming_idle());
         // Les appels suivants chargent les colonnes voisines, sans re-trier la file.
         let rebuilds = world.stream_rebuilds;
         let second = world.update_streaming(center, 4);
         assert_eq!(second.loaded.len(), 4);
-        assert!(second
-            .loaded
-            .iter()
-            .any(|pos| pos.x != center_chunk.x || pos.z != center_chunk.z));
-        assert_eq!(world.stream_rebuilds, rebuilds, "même centre : pas de reconstruction");
+        assert!(
+            second
+                .loaded
+                .iter()
+                .any(|pos| pos.x != center_chunk.x || pos.z != center_chunk.z)
+        );
+        assert_eq!(
+            world.stream_rebuilds, rebuilds,
+            "même centre : pas de reconstruction"
+        );
     }
 
     #[test]
@@ -465,7 +476,10 @@ mod tests {
         assert!(world.load_chunk(east));
         let dirty = world.take_dirty_meshes();
         assert!(dirty.contains(&east));
-        assert!(dirty.contains(&base), "le voisin déjà chargé doit être re-maillé");
+        assert!(
+            dirty.contains(&base),
+            "le voisin déjà chargé doit être re-maillé"
+        );
     }
 
     #[test]
@@ -519,7 +533,10 @@ mod tests {
         assert_eq!(world.get_block(b.x, b.y, b.z), Block::Planks.id());
         // Une nouvelle modification met à jour l'index sans créer de doublon.
         assert!(world.set_block(a.x, a.y, a.z, Block::Dirt.id()));
-        assert_eq!(world.modifications_by_chunk.get(&pos_a).map(HashMap::len), Some(1));
+        assert_eq!(
+            world.modifications_by_chunk.get(&pos_a).map(HashMap::len),
+            Some(1)
+        );
         assert_eq!(world.get_block(a.x, a.y, a.z), Block::Dirt.id());
     }
 
@@ -566,7 +583,10 @@ mod tests {
         assert!(world.has_pending_meshes());
         let first = world.take_dirty_meshes_limited(1);
         assert_eq!(first.len(), 1);
-        assert!(world.has_pending_meshes(), "le reste attend la trame suivante");
+        assert!(
+            world.has_pending_meshes(),
+            "le reste attend la trame suivante"
+        );
         let rest = world.take_dirty_meshes();
         assert_eq!(rest.len(), 1);
         assert!(!world.has_pending_meshes());
@@ -579,9 +599,18 @@ mod tests {
         let x = spawn.x.floor() as i32;
         let z = spawn.z.floor() as i32;
         let y = spawn.y.floor() as i32;
-        assert!(world.is_solid(x, y - 1, z), "le joueur doit avoir un sol sous les pieds");
-        assert!(!world.is_solid(x, y, z), "la case des pieds doit être libre");
-        assert!(!world.is_solid(x, y + 1, z), "la case de la tête doit être libre");
+        assert!(
+            world.is_solid(x, y - 1, z),
+            "le joueur doit avoir un sol sous les pieds"
+        );
+        assert!(
+            !world.is_solid(x, y, z),
+            "la case des pieds doit être libre"
+        );
+        assert!(
+            !world.is_solid(x, y + 1, z),
+            "la case de la tête doit être libre"
+        );
         assert_eq!(world.get_block(x, WORLD_HEIGHT + 50, z), Block::Air.id());
         assert_eq!(world.get_block(x, -5, z), Block::Bedrock.id());
     }
@@ -594,9 +623,15 @@ mod tests {
         let before = world.get_block(x, y, z);
         assert_ne!(before, Block::Air.id());
         assert!(world.set_block(x, y, z, Block::Air.id()));
-        assert!(!world.set_block(x, y, z, Block::Air.id()), "second appel sans effet");
+        assert!(
+            !world.set_block(x, y, z, Block::Air.id()),
+            "second appel sans effet"
+        );
         assert_eq!(world.get_block(x, y, z), Block::Air.id());
-        assert_eq!(world.modifications().get(&IVec3::new(x, y, z)), Some(&Block::Air.id()));
+        assert_eq!(
+            world.modifications().get(&IVec3::new(x, y, z)),
+            Some(&Block::Air.id())
+        );
         let dirty = world.take_dirty_meshes();
         assert!(!dirty.is_empty());
         assert!(dirty.contains(&ChunkPos::from_world(x, y, z).0));
@@ -651,7 +686,10 @@ mod tests {
         let saved = vec![(IVec3::new(x, y, z), Block::Air.id())];
 
         let mut restored = World::restore("test", 2026, 1, saved.clone());
-        assert_eq!(restored.modification_list(), vec![(x, y, z, Block::Air.id())]);
+        assert_eq!(
+            restored.modification_list(),
+            vec![(x, y, z, Block::Air.id())]
+        );
         restored.update_streaming(IVec3::new(x, y, z), usize::MAX);
         assert_eq!(restored.get_block(x, y, z), Block::Air.id());
 
