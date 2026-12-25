@@ -1,4 +1,4 @@
-//! Astralith : jeu d'exploration, de survie et de construction sur Aube Engine.
+//! Astralith : jeu d'exploration, de survie et de construction sur Astral.
 //!
 //! Lancement : `cargo run --release -p aube-game`.
 
@@ -22,13 +22,13 @@ mod ui;
 
 use std::path::PathBuf;
 
-use aube_engine::core::config::CONFIG_FILE_NAME;
+use astral_engine::core::config::CONFIG_FILE_NAME;
 use winit::event_loop::EventLoop;
 
 use crate::app::{GameApp, StartupOptions};
 
 const HELP: &str = "\
-Astralith — jeu voxel sur Aube Engine
+Astralith — jeu voxel sur Astral
 
 UTILISATION :
     astralith [OPTIONS]
@@ -38,7 +38,7 @@ OPTIONS :
                          existante ou en crée un nouveau avec ce nom)
     --seed <nombre>      Graine du nouveau monde créé via --world
     --saves-dir <chemin> Dossier des sauvegardes (défaut : saves)
-    --config <chemin>    Fichier de configuration TOML (défaut : aube_config.toml)
+    --config <chemin>    Fichier de configuration TOML (défaut : astral_config.toml)
     -h, --help           Affiche cette aide
     -V, --version        Affiche la version
 

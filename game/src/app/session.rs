@@ -5,15 +5,15 @@
 use glam::{IVec3, Vec3};
 use winit::keyboard::KeyCode;
 
-use aube_engine::camera::{CameraMode, CameraPose, ThirdPersonCamera};
-use aube_engine::core::InputState;
-use aube_engine::core::input::{MOUSE_LEFT, MOUSE_RIGHT};
-use aube_engine::physics::{self, Aabb};
-use aube_engine::save::SaveManager;
-use aube_engine::voxel::block::Block;
-use aube_engine::voxel::chunk::ChunkPos;
-use aube_engine::world::day_night::WorldClock;
-use aube_engine::world::{StreamingResult, WORLD_HEIGHT_CHUNKS, World};
+use astral_engine::camera::{CameraMode, CameraPose, ThirdPersonCamera};
+use astral_engine::core::InputState;
+use astral_engine::core::input::{MOUSE_LEFT, MOUSE_RIGHT};
+use astral_engine::physics::{self, Aabb};
+use astral_engine::save::SaveManager;
+use astral_engine::voxel::block::Block;
+use astral_engine::voxel::chunk::ChunkPos;
+use astral_engine::world::day_night::WorldClock;
+use astral_engine::world::{StreamingResult, WORLD_HEIGHT_CHUNKS, World};
 
 use super::streaming::StreamingRuntime;
 use crate::audio::GameEvent;
@@ -1011,7 +1011,7 @@ pub(super) fn handle_interactions(
                 }
             } else if let (Some(block), Some(hit)) = (item.block(), block_hit) {
                 let place = hit.place_at;
-                let inside_world = (0..aube_engine::world::WORLD_HEIGHT).contains(&place.y);
+                let inside_world = (0..astral_engine::world::WORLD_HEIGHT).contains(&place.y);
                 let target = session.world.get_block(place.x, place.y, place.z);
                 // Poser dans une case vide ou dans l'eau est autorisé : le bloc remplace l'eau.
                 let target_is_water = Block::from_id(target).is_some_and(|block| block.is_water());

@@ -196,8 +196,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
-name = "aube-engine"
-version = "0.4.0"
+name = "astral-engine"
+version = "0.4.1"
 dependencies = [
  "bytemuck",
  "egui",
@@ -219,9 +219,9 @@ dependencies = [
 
 [[package]]
 name = "aube-game"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
- "aube-engine",
+ "astral-engine",
  "egui",
  "env_logger",
  "glam",

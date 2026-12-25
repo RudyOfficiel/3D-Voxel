@@ -1,4 +1,4 @@
-# Feuille de route — Aube Engine & Astralith
+# Feuille de route — Astral & Astralith
 
 Chaque jalon est validé par une compilation, des tests et une session de jeu réelle avant de passer au
 suivant. Les fonctionnalités d'un jalon sont livrées ensemble, pas à moitié.
@@ -56,6 +56,12 @@ pas un RPG.
 - [x] Caméra cyclée avec F5 : troisième personne, première personne, caméra inversée.
 - [x] Animations enrichies du joueur, du Sylvain et du Roncier.
 - [x] Eau qui coule : propagation, chutes, niveaux de courant et reflux, rendu animé.
+
+## v0.4.1 — Le moteur devient Astral
+
+- [x] Renommage du moteur « Aube Engine » en « Astral » : crate `astral-engine`, interface, journaux, documentation et notes de release.
+- [x] Nouveau fichier de configuration `astral_config.toml` ; l'ancien `aube_config.toml` est repris automatiquement au premier lancement.
+- [x] Sauvegardes, mondes et réglages des versions précédentes toujours compatibles.
 
 ## v0.5.0 — Construction et agriculture
 

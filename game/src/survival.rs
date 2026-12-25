@@ -1,6 +1,6 @@
 //! Survie : faim, énergie, régénération, famine et récolte de baies.
 
-use aube_engine::core::rng::{hash_unit, hash3};
+use astral_engine::core::rng::{hash_unit, hash3};
 
 use crate::player::MAX_HEALTH;
 

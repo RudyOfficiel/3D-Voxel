@@ -29,7 +29,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Lancer les tests
-        run: cargo test --workspace --features aube-engine/noop --locked
+        run: cargo test --workspace --features astral-engine/noop --locked
 
       - name: Compiler le jeu en release
         run: cargo build --release -p aube-game --locked
@@ -49,14 +49,11 @@ jobs:
           body: |
             Version Windows 64 bits d'Astralith (${{ github.ref_name }}).
 
-            ## Nouveautés de la v0.4.0 — Expérience, caméra, animations et eau vivante
-            - Expérience (XP) gagnée en minant des minerais et en tuant des créatures, avec une barre d'expérience et des niveaux au HUD.
-            - Distance de rendu jusqu'à 32 chunks, avec l'avertissement « Nécessite un ordinateur costaud » pour les grandes distances.
-            - Touche F5 : troisième personne, première personne et caméra inversée qui regarde le joueur.
-            - Animations enrichies du joueur, du Sylvain et du Roncier.
-            - Eau qui coule : propagation depuis les sources, chutes, sept niveaux de courant, reflux et surface ondulée.
-            - Astralith reste un jeu d'exploration et de construction : pas de RPG, ni armes, ni armures, ni compétences, ni donjons.
-            - Les sauvegardes des versions précédentes restent lisibles.
+            ## Nouveautés de la v0.4.1 — Le moteur devient Astral
+            - Le moteur « Aube Engine » s'appelle désormais « Astral » : interface, journaux, documentation et crate `astral-engine`.
+            - Configuration : nouveau fichier `astral_config.toml` ; un ancien `aube_config.toml` est repris automatiquement au premier lancement.
+            - La v0.4.1 reprend toutes les nouveautés de la v0.4.0 : expérience et barre au HUD, distance de rendu jusqu'à 32 chunks, caméra F5, animations et eau qui coule.
+            - Les sauvegardes, les mondes et les réglages des versions précédentes restent lisibles.
 
             ## Téléchargement
             Téléchargez `astralith.exe` ci-dessous et lancez-le. Rust n'est pas nécessaire.
@@ -65,7 +62,7 @@ jobs:
             Windows peut afficher un avertissement SmartScreen, car l'exécutable n'est pas signé.
             Cliquez sur « Informations complémentaires », puis sur « Exécuter quand même ».
 
-            Le jeu crée ses sauvegardes dans le dossier `saves` et sa configuration dans `aube_config.toml`,
+            Le jeu crée ses sauvegardes dans le dossier `saves` et sa configuration dans `astral_config.toml`,
             dans le dossier courant (à côté de l'exécutable si vous le lancez par double-clic).
             Les sauvegardes des versions précédentes restent lisibles.
 

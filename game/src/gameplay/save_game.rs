@@ -3,9 +3,9 @@
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
 
-use aube_engine::save::{SaveError, SaveManager};
-use aube_engine::world::World;
-use aube_engine::world::day_night::WorldClock;
+use astral_engine::save::{SaveError, SaveManager};
+use astral_engine::world::World;
+use astral_engine::world::day_night::WorldClock;
 
 use crate::chests::{ChestSave, Chests};
 use crate::gameplay::creature::{CreatureSave, Creatures};
@@ -141,8 +141,8 @@ pub fn load_game(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aube_engine::voxel::block::Block;
-    use aube_engine::voxel::chunk::ChunkPos;
+    use astral_engine::voxel::block::Block;
+    use astral_engine::voxel::chunk::ChunkPos;
     use glam::Vec3;
     use std::fs;
     use std::path::PathBuf;

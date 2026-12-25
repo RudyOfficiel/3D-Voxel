@@ -1,6 +1,6 @@
 [package]
-name = "aube-engine"
-description = "Aube Engine : moteur de jeu voxel modulaire (rendu wgpu, mondes procéduraux, physique, sauvegarde)."
+name = "astral-engine"
+description = "Astral : moteur de jeu voxel modulaire (rendu wgpu, mondes procéduraux, physique, sauvegarde)."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true

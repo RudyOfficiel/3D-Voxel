@@ -25,6 +25,7 @@ $RECYCLE.BIN/
 # Sauvegardes, configuration et journaux générés à l'exécution.
 /saves/
 /screenshots/
+astral_config.toml
 aube_config.toml
 *.log
 

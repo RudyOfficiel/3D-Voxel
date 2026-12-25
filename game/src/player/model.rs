@@ -5,8 +5,8 @@
 
 use glam::{Mat4, Vec3};
 
-use aube_engine::renderer::mesh::MeshData;
-use aube_engine::voxel::block::tile;
+use astral_engine::renderer::mesh::MeshData;
+use astral_engine::voxel::block::tile;
 
 use crate::player::Player;
 

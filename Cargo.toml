@@ -3,10 +3,10 @@ resolver = "3"
 members = ["engine", "game"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 repository = "https://github.com/RudyOfficiel/3D-Voxel"
-authors = ["Aube Engine contributors"]
+authors = ["Astral contributors"]
 
 [workspace.dependencies]
 # Graphiques, fenêtre et mathématiques.
@@ -37,7 +37,7 @@ rodio = { version = "0.23.0", default-features = false, features = ["playback", 
 noise = "0.9.0"
 
 # Crates internes.
-aube-engine = { path = "engine" }
+astral-engine = { path = "engine" }
 
 # Le profil de développement reste rapide à compiler (pas de débogage DWARF).
 [profile.dev]

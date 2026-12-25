@@ -6,11 +6,11 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
-use aube_engine::camera::{flat_forward, flat_right};
-use aube_engine::core::InputState;
-use aube_engine::physics::{self, Aabb};
-use aube_engine::voxel::block::Block;
-use aube_engine::world::World;
+use astral_engine::camera::{flat_forward, flat_right};
+use astral_engine::core::InputState;
+use astral_engine::physics::{self, Aabb};
+use astral_engine::voxel::block::Block;
+use astral_engine::world::World;
 
 use crate::inventory::{Inventory, ItemId};
 use crate::progression::Experience;
@@ -468,7 +468,7 @@ fn near_bank(world: &World, feet: Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aube_engine::core::InputState;
+    use astral_engine::core::InputState;
     use glam::IVec3;
     use winit::keyboard::KeyCode;
 

@@ -1,4 +1,4 @@
-//! Configuration du moteur et du jeu (`aube_config.toml`).
+//! Configuration du moteur et du jeu (`astral_config.toml`).
 
 use std::fs;
 use std::path::Path;
@@ -9,7 +9,9 @@ use crate::core::error::{EngineError, Result};
 use crate::world::day_night::{DEFAULT_DAY_LENGTH, DEFAULT_START_HOUR, WorldClock};
 
 /// Nom du fichier de configuration par défaut (dossier courant).
-pub const CONFIG_FILE_NAME: &str = "aube_config.toml";
+pub const CONFIG_FILE_NAME: &str = "astral_config.toml";
+/// Ancien nom du fichier de configuration (v0.1 à v0.4.0), repris automatiquement.
+pub const LEGACY_CONFIG_FILE_NAME: &str = "aube_config.toml";
 /// Distance de rendu minimale, en chunks.
 pub const MIN_RENDER_DISTANCE: u32 = 2;
 /// Distance de rendu maximale, en chunks (v0.4.0).
@@ -130,7 +132,8 @@ impl Default for WorldConfig {
     }
 }
 
-/// Configuration complète, chargée depuis `aube_config.toml`.
+/// Configuration complète, chargée depuis `astral_config.toml` (ou son ancien nom
+/// `aube_config.toml`, repris automatiquement).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct GameConfig {
@@ -149,6 +152,29 @@ impl GameConfig {
         match Self::load(path) {
             Ok(config) => config,
             Err(EngineError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Reprise de l'ancien fichier `aube_config.toml` lors du renommage en Astral.
+                if path.file_name() == Some(std::ffi::OsStr::new(CONFIG_FILE_NAME)) {
+                    let legacy = path.with_file_name(LEGACY_CONFIG_FILE_NAME);
+                    if legacy.exists() {
+                        match Self::load(&legacy) {
+                            Ok(config) => {
+                                if let Err(err) = config.save(path) {
+                                    log::warn!("migration de la configuration impossible ({err})");
+                                } else {
+                                    log::info!(
+                                        "configuration reprise depuis {} vers {}",
+                                        legacy.display(),
+                                        path.display()
+                                    );
+                                }
+                                return config;
+                            }
+                            Err(err) => log::warn!(
+                                "ancienne configuration illisible ({err}) : valeurs par défaut utilisées"
+                            ),
+                        }
+                    }
+                }
                 let config = Self::default();
                 match config.save(path) {
                     Ok(()) => {
@@ -401,6 +427,30 @@ mod tests {
             saved_text,
             "un fichier existant ne doit pas être réécrit"
         );
+    }
+
+    #[test]
+    fn legacy_aube_config_is_reused_and_copied_to_the_new_name() {
+        let temp = TempDir::new("legacy");
+        let legacy = temp.0.join(LEGACY_CONFIG_FILE_NAME);
+        let path = temp.0.join(CONFIG_FILE_NAME);
+        let mut old = GameConfig::default();
+        old.window.width = 1600;
+        old.graphics.render_distance = 10;
+        old.save(&legacy).unwrap();
+
+        let loaded = GameConfig::load_or_create(&path);
+        assert_eq!(loaded.window.width, 1600);
+        assert_eq!(loaded.graphics.render_distance, 10);
+        assert!(
+            path.exists(),
+            "la configuration reprise doit être écrite sous le nouveau nom"
+        );
+        assert!(
+            legacy.exists(),
+            "l'ancien fichier est conservé sans être modifié"
+        );
+        assert_eq!(GameConfig::load_or_create(&path), loaded);
     }
 
     #[test]

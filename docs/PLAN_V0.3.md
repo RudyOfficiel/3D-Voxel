@@ -625,7 +625,7 @@ façon visible.
    `docs/ROADMAP.md` (cocher les points v0.3.0), les notes de release du workflow.
 2. Passer la version à `0.3.0` dans `Cargo.toml`, resynchroniser `Cargo.lock`.
 3. Lancer la validation complète : `cargo fmt --all -- --check`, `cargo check --workspace`,
-   `cargo test --workspace --features aube-engine/noop --locked`, clippy (ne pas dégrader
+   `cargo test --workspace --features astral-engine/noop --locked`, clippy (ne pas dégrader
    les compteurs : jeu 11/12, moteur 7/10), cibles Windows gnu et msvc,
    `cargo build --release -p aube-game --locked`, `astralith --version`.
 4. Test de fumée headless de la release : nouveau monde, biomes, lac/rivière, nage,
@@ -664,8 +664,8 @@ coffres, blocs modifiés et heure.
 ```text
 cargo fmt --all -- --check
 cargo check --workspace --locked
-cargo test --workspace --features aube-engine/noop --locked
-cargo clippy --workspace --all-targets --features aube-engine/noop --locked
+cargo test --workspace --features astral-engine/noop --locked
+cargo clippy --workspace --all-targets --features astral-engine/noop --locked
 cargo check --workspace --locked --target x86_64-pc-windows-gnu
 cargo check --workspace --locked --target x86_64-pc-windows-msvc
 cargo build --release -p aube-game --locked

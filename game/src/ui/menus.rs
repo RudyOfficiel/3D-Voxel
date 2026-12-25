@@ -9,13 +9,13 @@ use egui::{
     pos2, vec2,
 };
 
-use aube_engine::core::config::{
+use astral_engine::core::config::{
     ControlsConfig, GameConfig, MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE, render_distance_warning,
 };
-use aube_engine::core::rng::hash2;
-use aube_engine::save::WorldSummary;
-use aube_engine::world::GENERATOR_VERSION;
-use aube_engine::world::day_night::sky_at;
+use astral_engine::core::rng::hash2;
+use astral_engine::save::WorldSummary;
+use astral_engine::world::GENERATOR_VERSION;
+use astral_engine::world::day_night::sky_at;
 
 use crate::crafting::RECIPES;
 use crate::inventory::ItemId;
@@ -435,7 +435,7 @@ pub fn main_menu(
     footer.text(
         pos2(content.left() + 22.0, content.bottom() - 16.0),
         Align2::LEFT_BOTTOM,
-        format!("Astralith v{version} · Aube Engine"),
+        format!("Astralith v{version} · Astral"),
         FontId::proportional(12.0),
         Color32::from_rgba_unmultiplied(212, 218, 236, 185),
     );
@@ -1664,7 +1664,7 @@ pub fn statistics_screen(
                                         .spacing(vec2(12.0, 6.0))
                                         .show(ui, |ui| {
                                             let rows = [
-                                                ("Version", version.to_string(), "Moteur", "Aube Engine".to_string()),
+                                                ("Version", version.to_string(), "Moteur", "Astral".to_string()),
                                                 ("Générateur", format!("v{GENERATOR_VERSION}"), "Créatures", "Sylvain, Roncier".to_string()),
                                                 ("Objets", ItemId::ALL.len().to_string(), "Recettes", RECIPES.len().to_string()),
                                                 ("Biomes", "Forêt, plaine, désert, montagne, océan".to_string(), "Fichiers", "saves/".to_string()),
@@ -2354,7 +2354,7 @@ pub fn loading_screen(ctx: &egui::Context, world_name: &str, seed: u64, progress
     painter.text(
         pos2(content.left() + 20.0, content.bottom() - 14.0),
         Align2::LEFT_BOTTOM,
-        format!("Astralith v{} · Aube Engine", env!("CARGO_PKG_VERSION")),
+        format!("Astralith v{} · Astral", env!("CARGO_PKG_VERSION")),
         FontId::proportional(11.0),
         with_alpha(TEXT_DIM, 140),
     );

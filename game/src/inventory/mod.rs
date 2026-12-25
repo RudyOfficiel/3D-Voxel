@@ -1,6 +1,6 @@
 //! Objets, piles et inventaire du joueur.
 
-use aube_engine::voxel::block::{Block, tile};
+use astral_engine::voxel::block::{Block, tile};
 use serde::{Deserialize, Serialize};
 
 /// Taille de la barre rapide (les 9 premières cases de l'inventaire).

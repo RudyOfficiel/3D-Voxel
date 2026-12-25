@@ -1,10 +1,10 @@
-# Architecture — Aube Engine
+# Architecture — Astral
 
 ## Vue d'ensemble
 
 Le dépôt est un workspace Cargo à deux crates :
 
-- `engine/` (`aube-engine`) : bibliothèque générique de moteur voxel. Elle ne connaît ni les recettes,
+- `engine/` (`astral-engine`) : bibliothèque générique de moteur voxel. Elle ne connaît ni les recettes,
   ni les créatures, ni les menus du jeu.
 - `game/` (`aube-game`, binaire `astralith`) : le jeu, qui assemble les modules du moteur.
 
@@ -47,12 +47,13 @@ silencieux et le jeu continue de fonctionner.
 - `Time` : delta borné (0,1 s max) pour éviter les sauts physiques après une pause.
 - `InputState` : touches appuyées/pressées/relâchées, boutons souris, delta souris, molette ; remis à zéro
   en fin de trame.
-- `GameConfig` : `aube_config.toml` avec les sections `[window]` (titre, taille), `[graphics]` (VSync,
+- `GameConfig` : `astral_config.toml` avec les sections `[window]` (titre, taille), `[graphics]` (VSync,
   distance de rendu 2..=32, champ de vision 40..=110°), `[audio]` (volumes et coupures), `[world]` (durée
   du jour 60..=7200 s, heure de départ) et `[controls]` (sensibilité souris). Toutes les valeurs sont
   bornées à la lecture ; les sections absentes des fichiers v0.1 prennent les valeurs par défaut.
   `render_distance_warning(distance)` renvoie l'avertissement « Nécessite un ordinateur costaud » à
-  partir de 17 chunks (`RENDER_DISTANCE_WARNING_FROM`).
+  partir de 17 chunks (`RENDER_DISTANCE_WARNING_FROM`). Au premier lancement de la v0.4.1, un ancien
+  fichier `aube_config.toml` est repris automatiquement et copié dans `astral_config.toml`.
 - `Rng` (xorshift64*) et hachages déterministes `hash2`/`hash3` (splitmix64) pour la génération et l'IA.
 - `perf` : `FrameMetrics`, fenêtre glissante fixe de 120 trames sans allocation par trame (FPS, temps de
   trame courant, moyenne et maximum, durées simulation, streaming, maillage et envoi GPU).

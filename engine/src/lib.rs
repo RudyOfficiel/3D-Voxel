@@ -1,4 +1,4 @@
-//! # Aube Engine
+//! # Astral
 //!
 //! Moteur de jeu voxel modulaire, indépendant du jeu qui l'utilise :
 //!

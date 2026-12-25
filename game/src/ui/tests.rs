@@ -1,7 +1,7 @@
 use glam::Vec3;
 
-use aube_engine::save::WorldSummary;
-use aube_engine::voxel::block::tile;
+use astral_engine::save::WorldSummary;
+use astral_engine::voxel::block::tile;
 
 use super::ingame::RecipeCategory;
 use super::theme::{atlas_tile_uv, format_hour};
@@ -516,7 +516,7 @@ fn world_creation_validates_rerolls_and_clamps_values() {
     let setup = creation.setup().unwrap();
     assert_eq!(setup.render_distance, 16);
     assert_eq!(
-        aube_engine::core::config::render_distance_warning(setup.render_distance),
+        astral_engine::core::config::render_distance_warning(setup.render_distance),
         None,
         "pas d'avertissement jusqu'à 16 chunks"
     );
@@ -524,7 +524,7 @@ fn world_creation_validates_rerolls_and_clamps_values() {
     let setup = creation.setup().unwrap();
     assert_eq!(setup.render_distance, 32);
     assert_eq!(
-        aube_engine::core::config::render_distance_warning(setup.render_distance),
+        astral_engine::core::config::render_distance_warning(setup.render_distance),
         Some("Nécessite un ordinateur costaud")
     );
     creation.render_distance = 99;

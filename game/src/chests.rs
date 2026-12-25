@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use aube_engine::core::rng::{Rng, hash3};
-use aube_engine::world::WORLD_HEIGHT;
+use astral_engine::core::rng::{Rng, hash3};
+use astral_engine::world::WORLD_HEIGHT;
 use glam::IVec3;
 use serde::{Deserialize, Deserializer, Serialize};
 

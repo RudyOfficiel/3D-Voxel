@@ -1,6 +1,6 @@
-# Aube Engine & Astralith
+# Astral & Astralith
 
-**Aube Engine** est un moteur de jeu voxel modulaire écrit en Rust (wgpu + winit + glam), développé pour
+**Astral** est un moteur de jeu voxel modulaire écrit en Rust (wgpu + winit + glam), développé pour
 les mondes ouverts et les environnements destructibles. **Astralith** est le premier jeu construit sur ce
 moteur : un jeu d'exploration, de survie et de construction en 3D, jouable à la troisième personne.
 
@@ -14,7 +14,7 @@ jour/nuit, audio, interface refondue (menu animé, création de monde configurab
 établi avec recettes des matériaux, statistiques), distance de rendu jusqu'à 32 chunks, sauvegarde, HUD
 debug (F3).
 
-> État : `v0.4.0` — « Expérience, caméra, animations et eau vivante ». Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite. Astralith est un jeu d'exploration, de survie et de construction, pas un jeu de rôle.
+> État : `v0.4.1` — « Le moteur devient Astral ». Le moteur s'appelle désormais **Astral** (anciennement Aube Engine). Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite. Astralith est un jeu d'exploration, de survie et de construction, pas un jeu de rôle.
 
 ## Prérequis (Windows)
 
@@ -62,7 +62,7 @@ astralith.exe --help
 astralith.exe --version
 astralith.exe --world "Ma forêt" --seed 12345   # crée/charge un monde nommé avec une graine précise
 astralith.exe --saves-dir D:\Astralith\saves     # dossier des sauvegardes (défaut : saves)
-astralith.exe --config D:\Astralith\aube_config.toml
+astralith.exe --config D:\Astralith\astral_config.toml
 ```
 
 L'exécutable de release Windows est compilé sans console : `--help` et `--version` affichent leur texte dans
@@ -115,7 +115,7 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
   écoulements refluent et disparaissent. La surface de l'eau ondule à l'écran. L'eau ne bloque pas les
   déplacements. Dans l'eau, la vitesse et la gravité baissent, la course est désactivée et `Espace` fait
   remonter ; près d'une berge, `Espace` aide à sortir sur la terre ferme. La nage consomme un peu
-  d'énergie. Il n'y a ni noyade ni jauge d'oxygène en v0.4.0. Poser un bloc solide dans une case d'eau
+  d'énergie. Il n'y a ni noyade ni jauge d'oxygène en v0.4.1. Poser un bloc solide dans une case d'eau
   remplace l'eau ; les blocs d'écoulement ne sont pas posables. Les créatures évitent l'eau ou flottent
   pour regagner la terre, et les objets tombés au fond restent ramassables.
 - **Grottes et minerais** : des galeries et des salles se creusent entre `y = 2` et la surface moins six
@@ -143,7 +143,7 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
   des baies pour nourrir (le Sylvain se calme et devient prêt à l'élevage). Deux adultes nourris et proches
   donnent naissance à un petit, qui grandit en 3 minutes.
 - **Ronciers** : hostiles ; ils apparaissent bien plus souvent la nuit.
-- **Cycle jour/nuit** : 15 minutes par jour par défaut (réglable dans `aube_config.toml`, section `[world]`).
+- **Cycle jour/nuit** : 15 minutes par jour par défaut (réglable dans `astral_config.toml`, section `[world]`).
   L'heure et la période s'affichent dans le HUD ; le ciel, les ambiances et les musiques suivent l'heure.
 
 ## Expérience, caméra et animations
@@ -170,7 +170,7 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
 - **Paramètres** (depuis le menu principal ou le menu pause) : distance de rendu (2 à 32 chunks), VSync,
   champ de vision, volumes général/musique/effets/ambiances avec coupure, sensibilité de la souris. À
   partir de 17 chunks, l'avertissement « Nécessite un ordinateur costaud » s'affiche sous le curseur.
-  Les réglages s'appliquent en direct et sont enregistrés dans `aube_config.toml` en quittant l'écran ou
+  Les réglages s'appliquent en direct et sont enregistrés dans `astral_config.toml` en quittant l'écran ou
   le jeu.
 - **Mondes** (menu principal) : liste des sauvegardes avec une vignette procédurale (ciel selon l'heure,
   collines et sapins issus de la graine), la graine, le nombre de blocs modifiés et l'heure du monde.
@@ -183,8 +183,8 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
 ## Structure du dépôt
 
 ```
-aube-engine/
-├── engine/          Aube Engine (bibliothèque `aube-engine`)
+astral-engine/
+├── engine/          Astral (bibliothèque `astral-engine`)
 │   └── src/
 │       ├── audio/     moteur audio (rodio, WAV, volumes, fondus, boucles)
 │       ├── core/      erreurs, temps, entrées, configuration, aléatoire, statistiques de trame
@@ -215,9 +215,9 @@ aube-engine/
 ## Tests
 
 ```powershell
-cargo test --workspace --features aube-engine/noop --locked
+cargo test --workspace --features astral-engine/noop --locked
 # Validation des shaders WGSL et des pipelines sans carte graphique (backend wgpu « noop ») :
-cargo test -p aube-engine --features noop --locked
+cargo test -p astral-engine --features noop --locked
 ```
 
 Les tests couvrent la logique indépendante du GPU : chunks et maillage (opaque et eau, surface
@@ -228,8 +228,9 @@ inversée), eau qui coule (propagation sur 7 blocs, chute, reflux, file de mises
 expérience (courbe, plafond, XP des minerais, sauvegarde additive, gain en minant et en tuant),
 animations procédurales du joueur, du Sylvain et du Roncier, inventaire, artisanat, coffres et butin,
 audio (volumes, fondus, clips WAV), cycle jour/nuit et ciel, survie, nourriture, élevage et tonte des
-Sylvains, apparition nocturne des Ronciers, paramètres (distance 2 à 32, avertissement), suppression
-des mondes, sauvegarde et compatibilité des parties v0.1.x à v0.3.x, interface (thème, menu, création
+Sylvains, apparition nocturne des Ronciers, paramètres (distance 2 à 32, avertissement), configuration
+(nouveau nom `astral_config.toml` et reprise de l'ancien `aube_config.toml`), suppression
+des mondes, sauvegarde et compatibilité des parties v0.1.x à v0.4.0, interface (thème, menu, création
 de monde, chargement, établi, coffre, mort, barre d'expérience), progression du chargement et
 fabrication par lot, statistiques de rendu `RenderStats`, `FrameMetrics` et formatage du HUD F3. Le test
 `noop` valide en plus les shaders WGSL, les pipelines (y compris l'eau) et les groupes de liaisons via le
@@ -242,11 +243,11 @@ Dernière exécution dans l'environnement de développement (conteneur Linux) :
 | Commande | Résultat |
 | --- | --- |
 | `cargo fmt --all -- --check` | OK |
-| `cargo test --workspace --features aube-engine/noop --locked` | 161 tests moteur + 2 tests noop + 156 tests jeu : **319 réussis, 0 échec** |
+| `cargo test --workspace --features astral-engine/noop --locked` | 162 tests moteur + 2 tests noop + 156 tests jeu : **320 réussis, 0 échec** |
 | `cargo check --workspace --locked` (Linux) | OK |
-| `cargo clippy --workspace --all-targets --features aube-engine/noop --locked` | 0 erreur ; 7/9 avertissements moteur et 8/9 jeu selon les cibles |
-| `cargo build --release -p aube-game --locked` | binaire `target/release/astralith` produit (Linux, 25 245 384 octets) |
-| `./target/release/astralith --version` | `astralith 0.4.0` |
+| `cargo clippy --workspace --all-targets --features astral-engine/noop --locked` | 0 erreur ; 7/9 avertissements moteur et 8/9 jeu selon les cibles |
+| `cargo build --release -p aube-game --locked` | binaire `target/release/astralith` produit (Linux, 25 234 752 octets) |
+| `./target/release/astralith --version` | `astralith 0.4.1` |
 
 ### Mesures de la génération asynchrone (étape E)
 
@@ -283,11 +284,13 @@ par les tests unitaires).
 
 ## Données locales
 
-- `aube_config.toml` : configuration complète, écrite au premier lancement puis relue à chaque démarrage.
+- `astral_config.toml` : configuration complète, écrite au premier lancement puis relue à chaque démarrage.
   Sections `[window]` (titre, taille), `[graphics]` (VSync, distance de rendu 2 à 32, champ de vision),
   `[audio]` (volumes et coupures), `[world]` (durée du jour, heure de départ) et `[controls]` (sensibilité
   souris). Les sections absentes des anciens fichiers v0.1 prennent les valeurs par défaut. Format
-  inchangé en v0.4.0 ; une distance enregistrée au-delà de 32 est ramenée à 32.
+  inchangé en v0.4.1 ; une distance enregistrée au-delà de 32 est ramenée à 32. Au premier lancement
+  de la v0.4.1, un ancien `aube_config.toml` est repris automatiquement et copié dans
+  `astral_config.toml` ; l'ancien fichier est conservé sans être modifié.
 - `saves\<monde>\` : `world.json` (métadonnées, empreinte CRC, heure du monde `time_of_day` optionnelle et
   `generator_version` optionnelle, 1 par défaut pour les anciens mondes), `blocks.bin` (blocs modifiés,
   identifiants `u16` 0 à 24, dont les courants d'eau 17 à 24), `player.json` (position, inventaire,

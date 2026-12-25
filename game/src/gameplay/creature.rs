@@ -3,11 +3,11 @@
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use aube_engine::core::rng::Rng;
-use aube_engine::physics::{self, Aabb};
-use aube_engine::voxel::block::Block;
-use aube_engine::voxel::chunk::ChunkPos;
-use aube_engine::world::{WORLD_HEIGHT, World};
+use astral_engine::core::rng::Rng;
+use astral_engine::physics::{self, Aabb};
+use astral_engine::voxel::block::Block;
+use astral_engine::voxel::chunk::ChunkPos;
+use astral_engine::world::{WORLD_HEIGHT, World};
 
 use crate::inventory::ItemId;
 
@@ -997,7 +997,7 @@ pub fn ray_aabb(origin: Vec3, direction: Vec3, aabb: &Aabb, max_distance: f32) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aube_engine::core::rng::Rng;
+    use astral_engine::core::rng::Rng;
     use glam::IVec3;
 
     fn loaded_world(radius: i32) -> World {

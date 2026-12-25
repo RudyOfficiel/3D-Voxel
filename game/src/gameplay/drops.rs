@@ -2,8 +2,8 @@
 
 use glam::Vec3;
 
-use aube_engine::physics;
-use aube_engine::world::World;
+use astral_engine::physics;
+use astral_engine::world::World;
 
 use crate::inventory::{Inventory, ItemId, ItemStack};
 
@@ -161,7 +161,7 @@ impl Drops {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aube_engine::voxel::block::Block;
+    use astral_engine::voxel::block::Block;
     use glam::IVec3;
 
     fn loaded_world() -> World {

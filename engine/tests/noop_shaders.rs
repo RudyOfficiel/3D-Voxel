@@ -1,13 +1,13 @@
 //! Validation des shaders WGSL et des pipelines sans GPU, avec le backend `noop` de wgpu.
 //!
-//! Lancer avec : `cargo test -p aube-engine --features noop --test noop_shaders`
+//! Lancer avec : `cargo test -p astral-engine --features noop --test noop_shaders`
 
 #![cfg(feature = "noop")]
 
-use aube_engine::renderer::pipeline::create_scene_pipelines;
-use aube_engine::renderer::texture::{GpuTexture, generate_atlas};
-use aube_engine::renderer::{DEPTH_FORMAT, apply_textures_delta};
-use aube_engine::voxel::block::tile;
+use astral_engine::renderer::pipeline::create_scene_pipelines;
+use astral_engine::renderer::texture::{GpuTexture, generate_atlas};
+use astral_engine::renderer::{DEPTH_FORMAT, apply_textures_delta};
+use astral_engine::voxel::block::tile;
 
 fn noop_device() -> (wgpu::Device, wgpu::Queue) {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();

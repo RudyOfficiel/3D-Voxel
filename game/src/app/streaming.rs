@@ -1,11 +1,11 @@
 //! Runtime de streaming asynchrone du jeu (v0.3.0, étape E).
 //!
-//! Le pool de génération vit dans `aube-engine`. Ce module possède le pool, les budgets par
+//! Le pool de génération vit dans `astral-engine`. Ce module possède le pool, les budgets par
 //! trame et le repli synchrone ; le monde reste la seule source des blocs et des modifications.
 
 use std::time::Instant;
 
-use aube_engine::world::{ChunkStreamer, StreamStats, StreamingResult, World, WorldGen};
+use astral_engine::world::{ChunkStreamer, StreamStats, StreamingResult, World, WorldGen};
 
 /// Requêtes de génération envoyées au pool par trame pendant le chargement initial.
 pub(super) const LOAD_CHUNKS_PER_FRAME: usize = 3;

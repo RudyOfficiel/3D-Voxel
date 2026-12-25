@@ -134,7 +134,7 @@ pour le joueur et toutes les créatures, et une eau qui coule.
 - `blocks.bin` reste au format inchangé (identifiants `u16`) : les nouveaux identifiants 17 à 24 sont
   relus sans migration. Les anciens mondes n'ont simplement pas de blocs d'écoulement au départ.
 - `player.json` gagne `experience` ; absent, il vaut `{ xp: 0 }`.
-- `aube_config.toml` garde son format ; une distance de rendu enregistrée au-delà de 32 est ramenée à 32
+- `astral_config.toml` (anciennement `aube_config.toml`, repris automatiquement en v0.4.1) garde son format ; une distance de rendu enregistrée au-delà de 32 est ramenée à 32
   et les anciennes valeurs (≤ 16) restent valides.
 
 ## 3. Conception par domaine
@@ -246,8 +246,8 @@ pour le joueur et toutes les créatures, et une eau qui coule.
 ## 5. Validation
 
 - `cargo fmt --all -- --check`
-- `cargo test --workspace --features aube-engine/noop --locked`
-- `cargo check --workspace --locked` et `cargo clippy --workspace --all-targets --features aube-engine/noop --locked`
+- `cargo test --workspace --features astral-engine/noop --locked`
+- `cargo check --workspace --locked` et `cargo clippy --workspace --all-targets --features astral-engine/noop --locked`
 - `cargo build --release -p aube-game --locked` puis `astralith --version` doit afficher `0.4.0`.
 
 Tests ajoutés ou adaptés :

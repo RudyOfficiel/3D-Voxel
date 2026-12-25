@@ -7,8 +7,8 @@ use egui::{
     Response, Sense, Shape, Stroke, StrokeKind, TextureId, Vec2, pos2, vec2,
 };
 
-use aube_engine::core::rng::hash2;
-use aube_engine::voxel::block::tile;
+use astral_engine::core::rng::hash2;
+use astral_engine::voxel::block::tile;
 
 use crate::inventory::ItemId;
 

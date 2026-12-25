@@ -11,7 +11,7 @@ mod menus;
 mod tests;
 mod theme;
 
-use aube_engine::core::config::{GameConfig, MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE};
+use astral_engine::core::config::{GameConfig, MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE};
 
 pub use ingame::{
     DebugInfo, HudInfo, WorkshopState, chest_window, debug_overlay, hud, inventory_window,

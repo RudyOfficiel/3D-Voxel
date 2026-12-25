@@ -5,9 +5,9 @@
 //! `astralith.exe` fonctionne sans dossier d'assets à côté. Ils sont générés par
 //! `tools/generate_audio.py` (ressources originales du projet).
 
-use aube_engine::audio::{AudioCategory, AudioEngine};
-use aube_engine::core::config::AudioConfig;
-use aube_engine::voxel::block::Block;
+use astral_engine::audio::{AudioCategory, AudioEngine};
+use astral_engine::core::config::AudioConfig;
+use astral_engine::voxel::block::Block;
 
 use crate::gameplay::creature::CreatureKind;
 
@@ -386,7 +386,7 @@ mod tests {
     fn all_embedded_clips_are_valid_wav() {
         for (key, bytes) in CLIPS {
             assert!(
-                aube_engine::audio::validate_clip(bytes),
+                astral_engine::audio::validate_clip(bytes),
                 "WAV invalide pour « {key} »"
             );
         }
@@ -444,9 +444,9 @@ mod tests {
         director.update(1.0);
         // Le moteur silencieux suit le fondu ; le volume réel est nul par effective_volume.
         assert_eq!(
-            aube_engine::audio::effective_volume(&config, AudioCategory::Music),
+            astral_engine::audio::effective_volume(&config, AudioCategory::Music),
             0.0
         );
-        assert!(aube_engine::audio::effective_volume(&config, AudioCategory::Ambient) > 0.0);
+        assert!(astral_engine::audio::effective_volume(&config, AudioCategory::Ambient) > 0.0);
     }
 }

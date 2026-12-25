@@ -20,18 +20,18 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use aube_engine::camera::{Camera, CameraMode, CameraPose};
-use aube_engine::core::config::GameConfig;
-use aube_engine::core::rng::mix64;
-use aube_engine::core::{FrameMetrics, InputState, Time};
-use aube_engine::renderer::mesh::MeshData;
-use aube_engine::renderer::{CameraFrame, EguiHost, FrameData, Renderer};
-use aube_engine::save::{SaveManager, WorldSummary};
-use aube_engine::voxel::block::{Block, tile};
-use aube_engine::voxel::chunk::ChunkPos;
-use aube_engine::voxel::mesher::mesh_chunk_layers;
-use aube_engine::world::World;
-use aube_engine::world::day_night::sky_at;
+use astral_engine::camera::{Camera, CameraMode, CameraPose};
+use astral_engine::core::config::GameConfig;
+use astral_engine::core::rng::mix64;
+use astral_engine::core::{FrameMetrics, InputState, Time};
+use astral_engine::renderer::mesh::MeshData;
+use astral_engine::renderer::{CameraFrame, EguiHost, FrameData, Renderer};
+use astral_engine::save::{SaveManager, WorldSummary};
+use astral_engine::voxel::block::{Block, tile};
+use astral_engine::voxel::chunk::ChunkPos;
+use astral_engine::voxel::mesher::mesh_chunk_layers;
+use astral_engine::world::World;
+use astral_engine::world::day_night::sky_at;
 
 use crate::audio::AudioDirector;
 use crate::gameplay::{build_creature_mesh, build_drop_mesh, load_game};
@@ -939,7 +939,7 @@ impl ApplicationHandler for GameApp {
             renderer.surface_format(),
         );
         let atlas_ui = renderer.register_atlas_for_ui();
-        log::info!("Aube Engine prêt : {}", renderer.adapter_label());
+        log::info!("Astral prêt : {}", renderer.adapter_label());
 
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -1191,7 +1191,7 @@ mod tests {
     #[test]
     fn first_launch_writes_config_and_next_launch_reads_its_values() {
         let temp = TempDir::new("config");
-        let config_path = temp.0.join("aube_config.toml");
+        let config_path = temp.0.join("astral_config.toml");
         let saves_dir = temp.0.join("saves");
 
         // Premier lancement : le fichier absent est créé avec les valeurs par défaut.
@@ -1203,7 +1203,7 @@ mod tests {
         });
         assert!(
             config_path.exists(),
-            "aube_config.toml doit être écrit au premier lancement"
+            "astral_config.toml doit être écrit au premier lancement"
         );
         assert_eq!(first.config, GameConfig::default());
 
@@ -1235,7 +1235,7 @@ mod tests {
     #[test]
     fn settings_are_saved_when_leaving_the_settings_screen() {
         let temp = TempDir::new("settings");
-        let config_path = temp.0.join("aube_config.toml");
+        let config_path = temp.0.join("astral_config.toml");
         let saves_dir = temp.0.join("saves");
         let mut app = GameApp::new(StartupOptions {
             config_path: config_path.clone(),
@@ -1300,7 +1300,7 @@ mod tests {
     fn f3_toggles_the_debug_panel_only_during_a_game() {
         let temp = TempDir::new("f3");
         let mut app = GameApp::new(StartupOptions {
-            config_path: temp.0.join("aube_config.toml"),
+            config_path: temp.0.join("astral_config.toml"),
             saves_dir: temp.0.join("saves"),
             auto_world: None,
             auto_seed: None,
@@ -1362,7 +1362,7 @@ mod tests {
             .save_world("À supprimer", 2, &[], b"{}", None)
             .unwrap();
         let mut app = GameApp::new(StartupOptions {
-            config_path: temp.0.join("aube_config.toml"),
+            config_path: temp.0.join("astral_config.toml"),
             saves_dir,
             auto_world: None,
             auto_seed: None,
@@ -1394,7 +1394,7 @@ mod tests {
     #[test]
     fn new_world_screen_navigation_and_creation_apply_the_chosen_settings() {
         let temp = TempDir::new("newworld");
-        let config_path = temp.0.join("aube_config.toml");
+        let config_path = temp.0.join("astral_config.toml");
         let saves_dir = temp.0.join("saves");
         let mut app = GameApp::new(StartupOptions {
             config_path: config_path.clone(),
@@ -1454,7 +1454,7 @@ mod tests {
     fn opening_new_world_replaces_previous_draft_with_fresh_defaults() {
         let temp = TempDir::new("freshdraft");
         let mut app = GameApp::new(StartupOptions {
-            config_path: temp.0.join("aube_config.toml"),
+            config_path: temp.0.join("astral_config.toml"),
             saves_dir: temp.0.join("saves"),
             auto_world: None,
             auto_seed: None,

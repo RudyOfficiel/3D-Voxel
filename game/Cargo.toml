@@ -1,6 +1,6 @@
 [package]
 name = "aube-game"
-description = "Astralith : jeu d'exploration, de survie et de construction sur Aube Engine."
+description = "Astralith : jeu d'exploration, de survie et de construction sur Astral."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -11,7 +11,7 @@ name = "astralith"
 path = "src/main.rs"
 
 [dependencies]
-aube-engine.workspace = true
+astral-engine.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 glam.workspace = true

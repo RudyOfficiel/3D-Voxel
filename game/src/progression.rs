@@ -5,7 +5,7 @@
 //! fonctionnalités. Aucun autre effet n'est appliqué pour l'instant : pas de points, pas de
 //! compétences, pas de statistiques.
 
-use aube_engine::voxel::block::Block;
+use astral_engine::voxel::block::Block;
 use serde::{Deserialize, Serialize};
 
 /// Expérience maximale enregistrée : borne les sauvegardes altérées.

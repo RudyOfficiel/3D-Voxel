@@ -7,8 +7,8 @@
 
 use glam::{Mat4, Vec3};
 
-use aube_engine::renderer::mesh::MeshData;
-use aube_engine::voxel::block::tile;
+use astral_engine::renderer::mesh::MeshData;
+use astral_engine::voxel::block::tile;
 
 use crate::gameplay::creature::{Creature, CreatureKind};
 use crate::gameplay::drops::{DROP_HEIGHT, ItemDrop};
@@ -413,7 +413,7 @@ fn build_roncier(mesh: &mut MeshData, creature: &Creature, time: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aube_engine::core::rng::Rng;
+    use astral_engine::core::rng::Rng;
 
     fn mesh_for(creature: &Creature, time: f32) -> MeshData {
         let mut mesh = MeshData::default();
