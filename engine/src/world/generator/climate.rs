@@ -1,4 +1,5 @@
-//! Générateur v2 : climat (température, humidité), biomes, transitions douces, spawn protégé.
+//! Générateur v2 : climat (température, humidité), biomes, transitions douces, spawn protégé,
+//! eau statique (mers, rivières et lacs).
 //!
 //! Tous les calculs sont des fonctions pures de la graine et des coordonnées. Aucun état mutable
 //! partagé : ce générateur est `Send + Sync`.
@@ -23,21 +24,28 @@ const SPAWN_TREE_EXCLUSION: f32 = 8.0;
 const MOUNTAIN_STONE_LINE: i32 = 40;
 /// Limite des arbres en montagne.
 const MOUNTAIN_TREE_LINE: i32 = 38;
+/// Hauteur minimale du lit des rivières et des lacs (laisse la roche-mère intacte).
+const MIN_WATER_BED: f32 = 4.0;
 
 /// Description d'une colonne en version 2.
 #[derive(Debug, Clone, Copy)]
 struct Column {
     height: i32,
+    water_top: Option<i32>,
     biome: Biome,
     forest_density: f32,
     protected_spawn: bool,
+    /// Bord sec d'un lac : la surface est sablonneuse.
+    sandy_shore: bool,
 }
 
 const EMPTY_COLUMN: Column = Column {
     height: 0,
+    water_top: None,
     biome: Biome::Clairiere,
     forest_density: 0.0,
     protected_spawn: false,
+    sandy_shore: false,
 };
 
 #[derive(Debug, Clone)]
@@ -48,6 +56,10 @@ pub(super) struct ClimateGen {
     temperature: Perlin,
     humidity: Perlin,
     mountain: Perlin,
+    river: Perlin,
+    river_level: Perlin,
+    lake: Perlin,
+    lake_level: Perlin,
 }
 
 impl ClimateGen {
@@ -63,12 +75,25 @@ impl ClimateGen {
             ),
             humidity: Perlin::new(hi.wrapping_mul(0x85EB_CA6B) ^ lo.rotate_right(9) ^ 0x27D4_EB2F),
             mountain: Perlin::new(lo.rotate_left(19) ^ hi.wrapping_mul(0x1656_67B1) ^ 0xD1B5_4A35),
+            river: Perlin::new(lo.rotate_left(5) ^ hi.wrapping_mul(0x9E37_79B9) ^ 0x7F4A_7C15),
+            river_level: Perlin::new(
+                lo.rotate_left(23) ^ hi.wrapping_mul(0x85EB_CA6B) ^ 0xD6E8_FEB8,
+            ),
+            lake: Perlin::new(hi.rotate_left(11) ^ lo.wrapping_mul(0xC2B2_AE3D) ^ 0x94D0_49BB),
+            lake_level: Perlin::new(
+                hi.rotate_left(17) ^ lo.wrapping_mul(0x27D4_EB2F) ^ 0x1656_67B1,
+            ),
         }
     }
 
-    /// Altitude de la première case d'air au-dessus du sol.
+    /// Altitude de la première case d'air (ou d'eau) au-dessus du sol solide.
     pub(super) fn height_at(&self, x: i32, z: i32) -> i32 {
         self.evaluate_column(x, z).height
+    }
+
+    /// Niveau supérieur de l'eau dans la colonne, s'il y en a.
+    pub(super) fn water_top_at(&self, x: i32, z: i32) -> Option<i32> {
+        self.evaluate_column(x, z).water_top
     }
 
     /// Biome dominant de la colonne.
@@ -88,7 +113,7 @@ impl ClimateGen {
     }
 
     fn tree_at_with_column(&self, x: i32, z: i32, column: Column) -> Option<Tree> {
-        if column.protected_spawn {
+        if column.protected_spawn || column.water_top.is_some() {
             return None;
         }
         let dx = (x - SPAWN_X) as f32;
@@ -120,7 +145,7 @@ impl ClimateGen {
         })
     }
 
-    /// Évalue une colonne : climat, relief, biomes pondérés, spawn protégé.
+    /// Évalue une colonne : climat, relief, biomes pondérés, spawn protégé, rivières et lacs.
     fn evaluate_column(&self, x: i32, z: i32) -> Column {
         let fx = x as f64;
         let fz = z as f64;
@@ -164,13 +189,122 @@ impl ClimateGen {
         let protected_spawn = distance <= SPAWN_RADIUS;
         let target = raw_height.max(SPAWN_MIN_HEIGHT);
         let influence = 1.0 - smoothstep(SPAWN_RADIUS, SPAWN_BLEND_RADIUS, distance);
-        let adjusted = raw_height + (target - raw_height) * influence;
-        let height = adjusted.round().clamp(4.0, MAX_SURFACE_HEIGHT as f32) as i32;
+        let mut height_f = raw_height + (target - raw_height) * influence;
+        // Aucune rivière ni lac dans la clairière protégée ni dans sa zone de lissage.
+        let spawn_safe = smoothstep(SPAWN_RADIUS, SPAWN_BLEND_RADIUS, distance);
+
+        let mut water_top: Option<i32> = None;
+        let mut water_biome: Option<Biome> = None;
+        let mut lake_shore_info: Option<(i32, f32)> = None;
+
+        // --- Rivières : rubans sinueux autour des lignes de niveau du bruit ridgé. ---
+        let river_noise = normalized_fbm(&self.river, fx, fz, 2, 0.0060);
+        let river_mask = 1.0 - smoothstep(0.0, 0.12, river_noise.abs());
+        if river_mask > 0.0 && spawn_safe > 0.0 {
+            let level_noise = normalized_fbm(&self.river_level, fx, fz, 2, 0.0035);
+            let river_level = ((SEA_LEVEL as f32 + 1.0) + level_noise * 3.0)
+                .round()
+                .clamp(SEA_LEVEL as f32, (SEA_LEVEL + 6) as f32)
+                as i32;
+            // Pas de rivière qui s'accroche aux sommets : le lit suit les zones basses et
+            // s'efface progressivement quand le terrain monte au-dessus du niveau d'eau.
+            let lowland =
+                1.0 - smoothstep((river_level + 3) as f32, (river_level + 7) as f32, height_f);
+            let river_strength = river_mask * spawn_safe * lowland;
+            if river_strength > 0.0 {
+                let depth = 3.0
+                    + if hash_unit(hash2(x, z, self.seed ^ 0x5249_5644)) < 0.5 {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                let bed = (river_level as f32 - depth).max(MIN_WATER_BED);
+                let carved = height_f + (bed - height_f) * river_strength;
+                if carved < river_level as f32 {
+                    height_f = carved;
+                    water_top = Some(river_level);
+                    water_biome = Some(Biome::Riviere);
+                } else if carved < height_f {
+                    // Berge adoucie, encore au-dessus du niveau de l'eau.
+                    height_f = carved;
+                }
+            }
+        }
+
+        // --- Lacs : bassins dans les zones basses et peu pentues. ---
+        let lake_noise = normalized_fbm(&self.lake, fx, fz, 2, 0.0060);
+        // Bande de transition large pour des berges douces.
+        let lake_mask = smoothstep(0.28, 0.78, lake_noise);
+        if lake_mask > 0.0 && spawn_safe > 0.0 {
+            let slope_ok = 1.0 - smoothstep(0.15, 0.38, hill.abs() * hill_w + mountain_w * 0.9);
+            let level_noise = normalized_fbm(&self.lake_level, fx, fz, 2, 0.0040);
+            let lake_level = ((SEA_LEVEL as f32 + 5.0) + level_noise * 4.0)
+                .round()
+                .clamp((SEA_LEVEL + 2) as f32, (SEA_LEVEL + 12) as f32)
+                as i32;
+            // Le bassin ne se creuse que dans un terrain proche du niveau du lac : au-delà,
+            // le facteur s'éteint pour éviter une falaise sur les flancs escarpés.
+            let near_level =
+                1.0 - smoothstep((lake_level + 1) as f32, (lake_level + 4) as f32, height_f);
+            // Facteurs continus : pas de bascule brutale aux limites du bassin.
+            let above_floor =
+                smoothstep(lake_level as f32 - 3.0, lake_level as f32 + 0.5, height_f);
+            // Lacs dans les zones basses uniquement : le facteur s'éteint avant les collines
+            // escarpées et les montagnes.
+            let altitude_ok = smoothstep((SEA_LEVEL + 1) as f32, (SEA_LEVEL + 3) as f32, height_f)
+                * (1.0 - smoothstep((SEA_LEVEL + 9) as f32, (SEA_LEVEL + 13) as f32, height_f));
+            let mountain_ok = 1.0 - smoothstep(0.35, 0.50, mountain_w);
+            let strength = lake_mask
+                * spawn_safe
+                * slope_ok
+                * near_level
+                * above_floor
+                * altitude_ok
+                * mountain_ok;
+            if strength > 0.0 {
+                let core = smoothstep(0.55, 0.90, lake_noise);
+                let depth = 2.0 + 2.0 * core;
+                let bed = (lake_level as f32 - depth).max(MIN_WATER_BED);
+                let carved = height_f + (bed - height_f) * strength;
+                if carved < lake_level as f32 {
+                    height_f = carved;
+                    water_top = Some(lake_level);
+                    water_biome = Some(Biome::Lac);
+                } else if carved < height_f {
+                    height_f = carved;
+                }
+                if strength > 0.2 {
+                    lake_shore_info = Some((lake_level, strength));
+                }
+            }
+        }
+
+        let height = height_f.round().clamp(4.0, MAX_SURFACE_HEIGHT as f32) as i32;
+
+        // Un niveau d'eau sous le sol (ou égal) n'a pas de sens : la colonne reste sèche.
+        water_top = water_top.filter(|&level| level > height);
+        if water_top.is_none() {
+            water_biome = None;
+        }
+        let mut sandy_shore = false;
+        if protected_spawn {
+            water_top = None;
+            water_biome = None;
+        } else if height < SEA_LEVEL {
+            // Mer et plages : toute colonne sous le niveau de la mer est remplie jusqu'à lui.
+            water_top = Some(SEA_LEVEL);
+            water_biome = Some(Biome::Mer);
+        } else if let Some((lake_level, _)) = lake_shore_info
+            && water_top.is_none()
+            && height <= lake_level + 1
+        {
+            sandy_shore = true;
+        }
 
         let biome = if protected_spawn {
             Biome::Clairiere
-        } else if height < SEA_LEVEL {
-            Biome::Mer
+        } else if let Some(water_biome) = water_biome {
+            water_biome
         } else if height <= SEA_LEVEL + 1 {
             Biome::Plage
         } else {
@@ -192,9 +326,11 @@ impl ClimateGen {
 
         Column {
             height,
+            water_top,
             biome,
             forest_density,
             protected_spawn,
+            sandy_shore,
         }
     }
 
@@ -216,7 +352,14 @@ impl ClimateGen {
                 let column = columns[lz + 2][lx + 2];
                 for ly in 0..CHUNK_SIZE {
                     let wy = origin.y + ly as i32;
-                    let id = surface_block(column.biome, column.height, wy);
+                    let id = if column
+                        .water_top
+                        .is_some_and(|top| wy > column.height && wy <= top)
+                    {
+                        Block::Water.id()
+                    } else {
+                        surface_block(column.biome, column.height, wy, column.sandy_shore)
+                    };
                     if id != Block::Air.id() {
                         chunk.set(lx, ly, lz, id);
                     }
@@ -246,8 +389,10 @@ impl ClimateGen {
     }
 }
 
-/// Bloc à une altitude donnée pour une colonne de biome et de hauteur connues.
-fn surface_block(biome: Biome, height: i32, y: i32) -> u16 {
+/// Bloc de terrain à une altitude donnée pour une colonne connue.
+///
+/// `sandy_shore` force un dessus sableux sur les bords secs des lacs.
+fn surface_block(biome: Biome, height: i32, y: i32, sandy_shore: bool) -> u16 {
     if y == 0 {
         return Block::Bedrock.id();
     }
@@ -255,8 +400,11 @@ fn surface_block(biome: Biome, height: i32, y: i32) -> u16 {
         return Block::Air.id();
     }
     let depth = height - y;
+    if sandy_shore && depth <= 1 {
+        return Block::Sand.id();
+    }
     let block = match biome {
-        Biome::Mer | Biome::Plage => {
+        Biome::Mer | Biome::Plage | Biome::Riviere | Biome::Lac => {
             if depth <= 3 {
                 Block::Sand
             } else {
@@ -315,7 +463,8 @@ mod tests {
 
     #[test]
     fn surface_material_follows_biome() {
-        let block = |biome, height, y| Block::from_id(surface_block(biome, height, y)).unwrap();
+        let block =
+            |biome, height, y| Block::from_id(surface_block(biome, height, y, false)).unwrap();
         assert_eq!(block(Biome::Foret, 30, 30), Block::Grass);
         assert_eq!(block(Biome::Foret, 30, 29), Block::Dirt);
         assert_eq!(block(Biome::Foret, 30, 26), Block::Stone);
@@ -324,9 +473,25 @@ mod tests {
         assert_eq!(block(Biome::Desert, 30, 21), Block::Stone);
         assert_eq!(block(Biome::Mer, 15, 15), Block::Sand);
         assert_eq!(block(Biome::Plage, 21, 21), Block::Sand);
+        assert_eq!(block(Biome::Riviere, 16, 16), Block::Sand);
+        assert_eq!(block(Biome::Lac, 22, 22), Block::Sand);
+        assert_eq!(block(Biome::Lac, 22, 17), Block::Stone);
         assert_eq!(block(Biome::Montagnes, 45, 45), Block::Stone);
         assert_eq!(block(Biome::Montagnes, 35, 35), Block::Grass);
         assert_eq!(block(Biome::Foret, 30, 0), Block::Bedrock);
         assert_eq!(block(Biome::Foret, 30, 31), Block::Air);
+        // Bord sec d'un lac : sable sur les deux premiers blocs, puis matériau normal.
+        assert_eq!(
+            Block::from_id(surface_block(Biome::Foret, 30, 30, true)).unwrap(),
+            Block::Sand
+        );
+        assert_eq!(
+            Block::from_id(surface_block(Biome::Foret, 30, 29, true)).unwrap(),
+            Block::Sand
+        );
+        assert_eq!(
+            Block::from_id(surface_block(Biome::Foret, 30, 28, true)).unwrap(),
+            Block::Dirt
+        );
     }
 }

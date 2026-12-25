@@ -154,6 +154,7 @@ impl ThirdPersonCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voxel::block::Block;
     use glam::IVec3;
 
     #[test]
@@ -225,6 +226,52 @@ mod tests {
             .generator()
             .height_at(pose.eye.x.floor() as i32, pose.eye.z.floor() as i32);
         assert!(pose.eye.y > ground_y as f32, "l'œil est entré dans le sol");
+    }
+
+    #[test]
+    fn camera_anti_collision_ignores_water() {
+        let mut world = World::new("test", 2026, 2);
+        let spawn = world.spawn_point();
+        world.update_streaming(
+            IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32),
+            usize::MAX,
+        );
+        let x = spawn.x.floor() as i32;
+        let z0 = spawn.z.floor() as i32;
+        let ay = (spawn.y + 1.0).floor() as i32;
+        // Dégage le couloir derrière le joueur puis y met de l'eau (caméra tournée vers -Z).
+        for z in 1..=6 {
+            for y in (ay - 1)..=(ay + 1) {
+                let _ = world.set_block(x, y, z0 + z, Block::Air.id());
+            }
+        }
+        for z in 2..=4 {
+            for y in (ay - 1)..=(ay + 1) {
+                assert!(world.set_block(x, y, z0 + z, Block::Water.id()));
+            }
+        }
+        let mut camera = ThirdPersonCamera::new();
+        camera.yaw = 0.0;
+        camera.pitch = 0.0;
+        camera.desired_distance = 5.2;
+        camera.distance = 5.2;
+        let anchor = Vec3::new(spawn.x, spawn.y + 1.0, spawn.z);
+        camera.update(0.016, anchor, &world);
+        assert!(
+            (camera.distance - 5.2).abs() < 1e-3,
+            "l'eau ne doit pas rapprocher la caméra : {}",
+            camera.distance
+        );
+
+        // Un bloc solide derrière l'eau rapproche bien la caméra.
+        assert!(world.set_block(x, ay, z0 + 4, Block::Stone.id()));
+        camera.update(0.016, anchor, &world);
+        assert!(
+            camera.distance < 4.0,
+            "le solide derrière l'eau doit bloquer la caméra : {}",
+            camera.distance
+        );
+        assert!(camera.distance >= 0.35);
     }
 
     #[test]

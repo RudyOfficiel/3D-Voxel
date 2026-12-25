@@ -31,6 +31,8 @@ fn wgsl_shaders_and_pipelines_validate() {
         wgpu::TextureFormat::Rgba8UnormSrgb,
     ] {
         let pipelines = create_scene_pipelines(&device, format);
+        // Le pipeline d'eau est créé avec le même shader (entrée `fs_water`) et le mélange alpha.
+        let _ = &pipelines.water_pipeline;
         // Les dispositions servent à créer des bind groups réels : on vérifie qu'elles sont valides.
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera_test"),

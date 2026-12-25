@@ -346,6 +346,26 @@ pub fn generate_atlas() -> Vec<u8> {
         let factor = strata * grain * if seam { 0.82 } else { 1.0 };
         shade(base, factor)
     });
+    // Eau : bleu translucide (alpha 190/255), rides claires déterministes.
+    paint_tile(&mut atlas, WATER, |x, y| {
+        let n = px_hash(x, y, WATER as u32, 18);
+        let wave = ((x + (y / 2) * 3 + px_hash(x / 4, y / 4, WATER as u32, 19) / 500) % 8) < 2;
+        let crest = wave && y % 3 != 2;
+        let base = if crest {
+            [0.31, 0.62, 0.82]
+        } else {
+            [0.13, 0.40, 0.66]
+        };
+        let factor = if n < 120 {
+            0.88
+        } else if n > 890 {
+            1.08
+        } else {
+            1.0
+        };
+        let rgb = shade(base, factor);
+        [rgb[0], rgb[1], rgb[2], 190]
+    });
 
     // --- Personnage ---
     paint_tile(&mut atlas, SKIN, |x, y| {
@@ -654,10 +674,38 @@ mod tests {
     fn atlas_has_expected_dimensions() {
         let atlas = generate_atlas();
         assert_eq!(atlas.len(), 128 * 128 * 4);
+        // Seule la tuile d'eau porte un alpha translucide (190/255) ; le reste est opaque.
+        let tile_alpha = |index: u8| -> Vec<u8> {
+            let col = index as u32 % 8;
+            let row = index as u32 / 8;
+            let mut alphas = Vec::with_capacity(16 * 16);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let i = (((row * 16 + y) * 128 + (col * 16 + x)) * 4 + 3) as usize;
+                    alphas.push(atlas[i]);
+                }
+            }
+            alphas
+        };
         assert!(
-            atlas.chunks_exact(4).all(|p| p[3] == 255),
-            "toutes les tuiles sont opaques"
+            tile_alpha(tile::WATER).iter().all(|&a| a == 190),
+            "l'eau doit être translucide (alpha 190)"
         );
+        for index in 0..tile::TILE_COUNT {
+            if index != tile::WATER {
+                assert!(
+                    tile_alpha(index).iter().all(|&a| a == 255),
+                    "la tuile {index} doit rester opaque"
+                );
+            }
+        }
+        // Les tuiles inutilisées restent opaques.
+        for index in tile::TILE_COUNT..(tile::ATLAS_COLS * tile::ATLAS_ROWS) as u8 {
+            assert!(
+                tile_alpha(index).iter().all(|&a| a == 255),
+                "la tuile inutilisée {index} doit rester opaque"
+            );
+        }
     }
 
     #[test]

@@ -31,6 +31,16 @@ pub const JUMP_SPEED: f32 = 8.6;
 pub const GRAVITY: f32 = 24.0;
 /// Vitesse de chute maximale (blocs/s).
 pub const TERMINAL_SPEED: f32 = 48.0;
+/// Vitesse horizontale de nage (55 % de la marche).
+pub const SWIM_SPEED: f32 = WALK_SPEED * 0.55;
+/// Gravité réduite dans l'eau (blocs/s²).
+pub const SWIM_GRAVITY: f32 = 6.0;
+/// Vitesse de chute maximale dans l'eau (blocs/s).
+pub const SWIM_TERMINAL_SPEED: f32 = 4.0;
+/// Vitesse de remontée continue avec Espace dans l'eau (blocs/s).
+pub const SWIM_RISE_SPEED: f32 = 3.5;
+/// Impulsion verticale près d'une berge pour sortir de l'eau sur un bloc (blocs/s).
+pub const SWIM_EXIT_SPEED: f32 = 8.0;
 /// Santé maximale.
 pub const MAX_HEALTH: f32 = 10.0;
 
@@ -90,6 +100,10 @@ pub struct Player {
     pub invulnerable: f32,
     /// Intensité du flash de dégâts (pour l'interface).
     pub hurt_flash: f32,
+    /// Vrai si une partie de la boîte du joueur est dans l'eau.
+    pub in_water: bool,
+    /// Vrai si la tête (hauteur des yeux) est dans l'eau.
+    pub head_in_water: bool,
 }
 
 impl Player {
@@ -110,6 +124,8 @@ impl Player {
             attack_cooldown: 0.0,
             invulnerable: 0.0,
             hurt_flash: 0.0,
+            in_water: false,
+            head_in_water: false,
         }
     }
 
@@ -178,7 +194,7 @@ impl Player {
             Block::Log => 0.90,
             Block::Stone => 1.25,
             Block::Sandstone => 1.05,
-            Block::Air | Block::Bedrock => return f32::INFINITY,
+            Block::Air | Block::Bedrock | Block::Water => return f32::INFINITY,
         };
         match (self.held_item(), block) {
             (Some(ItemId::StonePickaxe), Block::Stone | Block::Sandstone) => base * 0.45,
@@ -197,7 +213,36 @@ impl Player {
         }
     }
 
-    /// Met à jour le joueur : entrées, gravité, saut, collisions et animation.
+    /// Met à jour `in_water` et `head_in_water` à partir des blocs qui recouvrent le joueur.
+    fn refresh_water_state(&mut self, world: &World) {
+        let aabb = self.aabb();
+        let min_x = aabb.min.x.floor() as i32;
+        let max_x = (aabb.max.x - 0.001).floor() as i32;
+        let min_y = aabb.min.y.floor() as i32;
+        let max_y = (aabb.max.y - 0.001).floor() as i32;
+        let min_z = aabb.min.z.floor() as i32;
+        let max_z = (aabb.max.z - 0.001).floor() as i32;
+        let mut in_water = false;
+        'cells: for y in min_y..=max_y {
+            for z in min_z..=max_z {
+                for x in min_x..=max_x {
+                    if world.is_water(x, y, z) {
+                        in_water = true;
+                        break 'cells;
+                    }
+                }
+            }
+        }
+        self.in_water = in_water;
+        let head = self.position + Vec3::new(0.0, EYE_HEIGHT, 0.0);
+        self.head_in_water = world.is_water(
+            head.x.floor() as i32,
+            head.y.floor() as i32,
+            head.z.floor() as i32,
+        );
+    }
+
+    /// Met à jour le joueur : entrées, gravité, saut, nage, collisions et animation.
     ///
     /// `lock` vaut faux quand un menu est ouvert : le joueur ralentit alors sans recevoir d'ordres.
     pub fn update(
@@ -212,6 +257,7 @@ impl Player {
         self.invulnerable = (self.invulnerable - dt).max(0.0);
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
         self.attack_anim = (self.attack_anim - dt * 5.0).max(0.0);
+        self.refresh_water_state(world);
 
         // Direction souhaitée, relative à la caméra.
         let axes = if lock {
@@ -226,24 +272,53 @@ impl Player {
         let wants_sprint = lock
             && axes.y > 0.0
             && (input.is_key_down(KeyCode::ShiftLeft) || input.is_key_down(KeyCode::ShiftRight));
-        let sprinting = wants_sprint && self.survival.allows_sprint();
-        let target_speed = if sprinting { SPRINT_SPEED } else { WALK_SPEED };
+        let in_water = self.in_water;
+        // Pas de course dans l'eau : la vitesse est réduite à 55 % de la marche.
+        let sprinting = wants_sprint && self.survival.allows_sprint() && !in_water;
+        let target_speed = if in_water {
+            SWIM_SPEED
+        } else if sprinting {
+            SPRINT_SPEED
+        } else {
+            WALK_SPEED
+        };
         let target = wish * target_speed;
 
-        // Accélération horizontale : réactive au sol, réduite en l'air.
-        let accel = if self.on_ground { 14.0 } else { 4.0 };
+        // Accélération horizontale : réactive au sol, réduite en l'air, moyenne dans l'eau.
+        let accel = if in_water {
+            8.0
+        } else if self.on_ground {
+            14.0
+        } else {
+            4.0
+        };
         let blend = 1.0 - (-accel * dt).exp();
         self.velocity.x += (target.x - self.velocity.x) * blend;
         self.velocity.z += (target.z - self.velocity.z) * blend;
 
-        // Saut et gravité.
-        if lock && self.on_ground && input.was_key_pressed(KeyCode::Space) {
-            self.velocity.y = JUMP_SPEED;
-            self.on_ground = false;
+        // Saut, nage et gravité.
+        let space_down = lock && input.is_key_down(KeyCode::Space);
+        if in_water {
+            if space_down {
+                if near_bank(world, self.position) {
+                    // Près d'une berge : petite impulsion pour sortir de l'eau sur un bloc.
+                    self.velocity.y = self.velocity.y.max(SWIM_EXIT_SPEED);
+                } else {
+                    // Appui continu : remontée régulière vers la surface.
+                    self.velocity.y = SWIM_RISE_SPEED;
+                }
+            } else {
+                self.velocity.y = (self.velocity.y - SWIM_GRAVITY * dt).max(-SWIM_TERMINAL_SPEED);
+            }
+        } else {
+            if lock && self.on_ground && input.was_key_pressed(KeyCode::Space) {
+                self.velocity.y = JUMP_SPEED;
+                self.on_ground = false;
+            }
+            self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-TERMINAL_SPEED);
         }
-        self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-TERMINAL_SPEED);
 
-        // Déplacement avec collisions voxel.
+        // Déplacement avec collisions voxel (l'eau n'est pas solide : elle ne bloque pas).
         let solid = |x: i32, y: i32, z: i32| world.is_solid(x, y, z);
         let result = physics::move_body(
             self.position,
@@ -256,6 +331,7 @@ impl Player {
         self.position = result.feet;
         self.velocity = result.velocity;
         self.on_ground = result.on_ground;
+        self.refresh_water_state(world);
 
         // Orientation du corps vers la direction de déplacement.
         if wish.length_squared() > 0.01 {
@@ -278,8 +354,13 @@ impl Player {
         }
 
         // Survie : la faim baisse avec le temps et la course ; l'énergie suit l'effort.
+        // Dans l'eau, la nage consomme un peu d'énergie sans régénération.
         if lock {
-            self.survival.update(dt, sprinting, &mut self.health);
+            if self.in_water {
+                self.survival.update_swimming(dt, &mut self.health);
+            } else {
+                self.survival.update(dt, sprinting, &mut self.health);
+            }
         }
 
         // Sécurité : chute hors du monde.
@@ -317,7 +398,24 @@ impl Player {
         self.invulnerable = 1.5;
         self.hurt_flash = 0.0;
         self.attack_anim = 0.0;
+        self.in_water = false;
+        self.head_in_water = false;
     }
+}
+
+/// Vrai si un bloc solide borde horizontalement le joueur (berge ou paroi proche).
+fn near_bank(world: &World, feet: Vec3) -> bool {
+    let bx = feet.x.floor() as i32;
+    let by = feet.y.floor() as i32;
+    let bz = feet.z.floor() as i32;
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        for dy in [0, 1] {
+            if world.is_solid(bx + dx, by + dy, bz + dz) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -590,5 +688,149 @@ mod tests {
         player.selected = 2;
         assert!(player.attack_damage() > sword_damage);
         assert!(player.mining_time_for(Block::Bedrock).is_infinite());
+        assert!(player.mining_time_for(Block::Water).is_infinite());
+    }
+
+    /// Monde de test avec une piscine de 5×5 blocs et une berge d'un bloc au-dessus du fond.
+    /// Renvoie le monde et la hauteur `h` du sol d'origine (berge : bloc solide en `y = h`).
+    fn test_water_world() -> (World, i32) {
+        let mut world = test_world();
+        let h = world.generator().height_at(8, 8);
+        for x in 3..=9 {
+            for z in 1..=7 {
+                for y in (h + 1)..=(h + 4) {
+                    world.set_block(x, y, z, Block::Air.id());
+                }
+                world.set_block(x, h, z, Block::Stone.id());
+            }
+        }
+        for x in 4..=8 {
+            for z in 2..=6 {
+                world.set_block(x, h - 3, z, Block::Stone.id());
+                for y in (h - 2)..=h {
+                    world.set_block(x, y, z, Block::Water.id());
+                }
+            }
+        }
+        (world, h)
+    }
+
+    #[test]
+    fn player_detects_water_and_swims_with_reduced_gravity() {
+        let (world, h) = test_water_world();
+        let mut input = InputState::new();
+
+        // Immersion : les drapeaux d'eau sont déduits de la boîte du joueur.
+        let mut player = Player::new(Vec3::new(6.5, h as f32 - 2.0, 4.5));
+        player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        assert!(player.in_water, "le joueur devrait être dans l'eau");
+        assert!(player.head_in_water, "la tête est sous la surface");
+
+        // Gravité réduite : une trame de chute libre dans l'eau.
+        let mut falling = Player::new(Vec3::new(6.5, h as f32 - 0.5, 4.5));
+        falling.update(1.0 / 60.0, &input, true, 0.0, &world);
+        assert!(
+            (falling.velocity.y - (-SWIM_GRAVITY / 60.0)).abs() < 0.05,
+            "gravité dans l'eau : {}",
+            falling.velocity.y
+        );
+        for _ in 0..120 {
+            falling.update(1.0 / 60.0, &input, true, 0.0, &world);
+            assert!(
+                falling.velocity.y >= -SWIM_TERMINAL_SPEED - 0.01,
+                "vitesse de chute dans l'eau : {}",
+                falling.velocity.y
+            );
+        }
+
+        // Espace maintenu : remontée régulière et petite dépense d'énergie.
+        let start_y = player.position.y;
+        input.set_key(KeyCode::Space, true);
+        for _ in 0..20 {
+            player.update(1.0 / 60.0, &input, true, 0.0, &world);
+        }
+        assert!(player.in_water);
+        assert!(
+            player.position.y > start_y + 0.8,
+            "le joueur devrait remonter : {} -> {}",
+            start_y,
+            player.position.y
+        );
+        assert!((player.velocity.y - SWIM_RISE_SPEED).abs() < 0.01);
+        assert!(
+            player.survival.energy < 100.0,
+            "la nage consomme de l'énergie"
+        );
+
+        // Vitesse horizontale réduite et course impossible dans l'eau.
+        let mut swimmer = Player::new(Vec3::new(6.5, h as f32 - 1.0, 4.5));
+        let mut moving = InputState::new();
+        moving.set_key(KeyCode::KeyW, true);
+        moving.set_key(KeyCode::ShiftLeft, true);
+        for _ in 0..30 {
+            swimmer.update(1.0 / 60.0, &moving, true, 0.0, &world);
+        }
+        let speed = Vec2::new(swimmer.velocity.x, swimmer.velocity.z).length();
+        assert!(
+            (speed - SWIM_SPEED).abs() < 0.25,
+            "vitesse de nage : {speed}"
+        );
+        assert!(speed < WALK_SPEED);
+        assert!(speed < SPRINT_SPEED - 1.0);
+        assert!(swimmer.in_water);
+        assert!(swimmer.survival.energy < 100.0);
+    }
+
+    #[test]
+    fn player_in_water_cannot_walk_through_solid_bank() {
+        let (world, h) = test_water_world();
+        let mut player = Player::new(Vec3::new(4.35, h as f32 - 2.0, 4.5));
+        let mut input = InputState::new();
+        input.set_key(KeyCode::KeyW, true);
+        // Lacet -PI/2 : avance vers -X, droit sur la berge (bloc solide x = 3).
+        for _ in 0..120 {
+            player.update(
+                1.0 / 60.0,
+                &input,
+                true,
+                -std::f32::consts::FRAC_PI_2,
+                &world,
+            );
+        }
+        assert!(player.in_water);
+        assert!(
+            player.position.x >= 4.0 + PLAYER_HALF_WIDTH - 0.02,
+            "le joueur a traversé la berge : x = {}",
+            player.position.x
+        );
+    }
+
+    #[test]
+    fn player_can_climb_out_of_water_onto_bank_with_space() {
+        let (world, h) = test_water_world();
+        let mut player = Player::new(Vec3::new(4.35, h as f32 - 2.0, 4.5));
+        let mut input = InputState::new();
+        input.set_key(KeyCode::KeyW, true);
+        input.set_key(KeyCode::Space, true);
+        let yaw = -std::f32::consts::FRAC_PI_2;
+        let mut climbed = false;
+        for _ in 0..360 {
+            player.update(1.0 / 60.0, &input, true, yaw, &world);
+            if !player.in_water
+                && player.on_ground
+                && player.position.y >= h as f32 + 0.95
+                && player.position.x < 4.0
+            {
+                climbed = true;
+                break;
+            }
+        }
+        assert!(
+            climbed,
+            "le joueur doit sortir sur la berge : pos = {:?}, in_water = {}",
+            player.position, player.in_water
+        );
+        assert!(!player.in_water);
+        assert!(!player.head_in_water);
     }
 }

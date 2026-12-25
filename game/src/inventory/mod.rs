@@ -115,7 +115,7 @@ impl ItemId {
             Block::Leaves => Some(ItemId::Leaves),
             Block::Planks => Some(ItemId::Planks),
             Block::CraftingTable => Some(ItemId::CraftingTable),
-            Block::Air | Block::Bedrock => None,
+            Block::Air | Block::Bedrock | Block::Water => None,
         }
     }
 

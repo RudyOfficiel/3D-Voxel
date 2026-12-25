@@ -112,12 +112,14 @@ pub struct Renderer {
     gpu: GpuContext,
     depth_view: wgpu::TextureView,
     scene_pipeline: wgpu::RenderPipeline,
+    water_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     atlas: GpuTexture,
     atlas_bind_group: wgpu::BindGroup,
     chunk_meshes: HashMap<ChunkPos, GpuMesh>,
+    water_meshes: HashMap<ChunkPos, GpuMesh>,
     entity_mesh: DynamicMesh,
     ui_renderer: egui_wgpu::Renderer,
 }
@@ -137,6 +139,7 @@ impl Renderer {
             camera_layout,
             atlas_layout,
             scene_pipeline,
+            water_pipeline,
             sky_pipeline,
         } = pipeline::create_scene_pipelines(device, color_format);
 
@@ -204,12 +207,14 @@ impl Renderer {
             gpu,
             depth_view,
             scene_pipeline,
+            water_pipeline,
             sky_pipeline,
             camera_buffer,
             camera_bind_group,
             atlas,
             atlas_bind_group,
             chunk_meshes: HashMap::new(),
+            water_meshes: HashMap::new(),
             entity_mesh,
             ui_renderer,
         })
@@ -262,36 +267,47 @@ impl Renderer {
         }
     }
 
-    /// Envoie (ou remplace) le maillage GPU d'un chunk. Un maillage vide retire le chunk.
-    pub fn upload_chunk(&mut self, pos: ChunkPos, mesh: &MeshData) {
-        if mesh.is_empty() {
-            self.chunk_meshes.remove(&pos);
-            return;
-        }
-        match self.chunk_meshes.get_mut(&pos) {
-            Some(existing) => {
-                existing.upload(&self.gpu.device, &self.gpu.queue, "chunk", mesh);
-            }
-            None => {
-                let gpu_mesh = GpuMesh::new(&self.gpu.device, &self.gpu.queue, "chunk", mesh);
-                self.chunk_meshes.insert(pos, gpu_mesh);
-            }
-        }
+    /// Envoie (ou remplace) les maillages GPU d'un chunk : scène opaque et eau transparente.
+    /// Un maillage vide retire la couche correspondante.
+    pub fn upload_chunk(&mut self, pos: ChunkPos, mesh: &MeshData, water: &MeshData) {
+        upload_mesh_layer(
+            &mut self.chunk_meshes,
+            &self.gpu.device,
+            &self.gpu.queue,
+            pos,
+            "chunk",
+            mesh,
+        );
+        upload_mesh_layer(
+            &mut self.water_meshes,
+            &self.gpu.device,
+            &self.gpu.queue,
+            pos,
+            "chunk_eau",
+            water,
+        );
     }
 
-    /// Libère le maillage GPU d'un chunk déchargé.
+    /// Libère les maillages GPU d'un chunk déchargé.
     pub fn remove_chunk(&mut self, pos: ChunkPos) {
         self.chunk_meshes.remove(&pos);
+        self.water_meshes.remove(&pos);
     }
 
     /// Libère tous les maillages de chunks.
     pub fn clear_chunks(&mut self) {
         self.chunk_meshes.clear();
+        self.water_meshes.clear();
     }
 
-    /// Nombre de chunks actuellement dessinés.
+    /// Nombre de chunks opaques actuellement dessinés.
     pub fn chunk_mesh_count(&self) -> usize {
         self.chunk_meshes.len()
+    }
+
+    /// Nombre de chunks avec un maillage d'eau actuellement dessiné.
+    pub fn water_mesh_count(&self) -> usize {
+        self.water_meshes.len()
     }
 
     /// Applique les deltas de textures egui (ajouts, mises à jour et libérations) puis les vide.
@@ -441,7 +457,21 @@ impl Renderer {
                 pass.draw_indexed(0..self.entity_mesh.index_count, 0, 0..1);
             }
 
-            // 4. Interface egui.
+            // 4. Eau transparente, après les entités et avant l'interface.
+            pass.set_pipeline(&self.water_pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+            for (pos, mesh) in &self.water_meshes {
+                let min = pos.origin().as_vec3();
+                if !frustum.intersects_aabb(min, min + chunk_extent) {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
+
+            // 5. Interface egui.
             if let Some(ui) = ui_frame.as_deref_mut() {
                 let mut ui_pass = pass.forget_lifetime();
                 self.ui_renderer
@@ -490,6 +520,28 @@ pub fn apply_textures_delta(
         renderer.free_texture(id);
     }
     delta.clear();
+}
+
+/// Envoie une couche de maillage (opaque ou eau) pour un chunk. Un maillage vide retire la couche.
+fn upload_mesh_layer(
+    meshes: &mut HashMap<ChunkPos, GpuMesh>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pos: ChunkPos,
+    label: &str,
+    mesh: &MeshData,
+) {
+    if mesh.is_empty() {
+        meshes.remove(&pos);
+        return;
+    }
+    match meshes.get_mut(&pos) {
+        Some(existing) => existing.upload(device, queue, label, mesh),
+        None => {
+            let gpu_mesh = GpuMesh::new(device, queue, label, mesh);
+            meshes.insert(pos, gpu_mesh);
+        }
+    }
 }
 
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {

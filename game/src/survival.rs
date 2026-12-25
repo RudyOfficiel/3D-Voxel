@@ -14,6 +14,8 @@ pub const HUNGER_DRAIN_PER_SECOND: f32 = 0.06;
 pub const HUNGER_SPRINT_EXTRA_PER_SECOND: f32 = 0.24;
 /// Énergie dépensée par seconde en courant.
 pub const ENERGY_SPRINT_DRAIN_PER_SECOND: f32 = 7.0;
+/// Énergie dépensée par seconde en nageant.
+pub const ENERGY_SWIM_DRAIN_PER_SECOND: f32 = 3.0;
 /// Énergie regagnée par seconde hors course.
 pub const ENERGY_REGEN_PER_SECOND: f32 = 9.0;
 /// Énergie minimale pour commencer à courir (il faut se reposer après un épuisement).
@@ -87,6 +89,16 @@ impl Survival {
     /// Avance la survie d'une trame en jeu. La santé se régénère si la faim est suffisante
     /// et s'entame quand la faim atteint zéro.
     pub fn update(&mut self, dt: f32, sprinting: bool, health: &mut f32) {
+        self.advance(dt, sprinting, false, health);
+    }
+
+    /// Avance la survie d'une trame passée dans l'eau : pas de régénération d'énergie et
+    /// une petite dépense liée à la nage.
+    pub fn update_swimming(&mut self, dt: f32, health: &mut f32) {
+        self.advance(dt, false, true, health);
+    }
+
+    fn advance(&mut self, dt: f32, sprinting: bool, swimming: bool, health: &mut f32) {
         let dt = dt.max(0.0);
         self.sprinting = sprinting;
         let hunger_drain = HUNGER_DRAIN_PER_SECOND
@@ -98,6 +110,8 @@ impl Survival {
         self.hunger = (self.hunger - hunger_drain * dt).max(0.0);
         if sprinting {
             self.energy = (self.energy - ENERGY_SPRINT_DRAIN_PER_SECOND * dt).max(0.0);
+        } else if swimming {
+            self.energy = (self.energy - ENERGY_SWIM_DRAIN_PER_SECOND * dt).max(0.0);
         } else {
             let regen = if self.hunger <= LOW_HUNGER_WARNING {
                 0.5

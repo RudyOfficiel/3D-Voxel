@@ -151,6 +151,16 @@ impl WorldGen {
         }
     }
 
+    /// Niveau supérieur de l'eau dans la colonne (`None` si la colonne est sèche).
+    ///
+    /// Le générateur historique v1 n'a pas d'eau : il renvoie toujours `None`.
+    pub fn water_top_at(&self, x: i32, z: i32) -> Option<i32> {
+        match &self.inner {
+            Generator::Legacy(_) => None,
+            Generator::V2(generator) => generator.water_top_at(x, z),
+        }
+    }
+
     /// Arbre éventuel dont le tronc occupe la colonne `(x, z)`.
     pub fn tree_at(&self, x: i32, z: i32) -> Option<Tree> {
         match &self.inner {
@@ -373,6 +383,8 @@ mod tests {
             Biome::Desert,
             Biome::Plage,
             Biome::Mer,
+            Biome::Riviere,
+            Biome::Lac,
         ] {
             let count = counts.get(&biome).copied().unwrap_or(0);
             assert!(count > 0, "biome {biome:?} absent : {counts:?}");
@@ -418,6 +430,7 @@ mod tests {
                 "seed {seed} : spawn à {height}, pas au-dessus de l'eau"
             );
             assert_eq!(generator.biome_at(SPAWN_X, SPAWN_Z), Biome::Clairiere);
+            assert!(generator.water_top_at(SPAWN_X, SPAWN_Z).is_none());
             for dx in -3..=3 {
                 for dz in -3..=3 {
                     assert!(
@@ -466,6 +479,171 @@ mod tests {
         }
         assert!(trees >= 5, "trop peu d'arbres : {trees}");
         assert!(forest_trees >= 1, "aucun arbre en forêt : {trees}");
+    }
+
+    #[test]
+    fn v2_hydrography_biomes_exist_across_seeds() {
+        let mut rivers = 0usize;
+        let mut lakes = 0usize;
+        for seed in [2026u64, 1234, 42, 7, 99] {
+            let generator = WorldGen::new(seed);
+            for z in (-480..=480).step_by(20) {
+                for x in (-480..=480).step_by(20) {
+                    match generator.biome_at(x, z) {
+                        Biome::Riviere => {
+                            rivers += 1;
+                            assert!(
+                                generator.water_top_at(x, z).is_some(),
+                                "une rivière doit avoir un niveau d'eau"
+                            );
+                        }
+                        Biome::Lac => {
+                            lakes += 1;
+                            assert!(
+                                generator.water_top_at(x, z).is_some(),
+                                "un lac doit avoir un niveau d'eau"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(rivers > 0, "aucune rivière dans l'échantillon");
+        assert!(lakes > 0, "aucun lac dans l'échantillon");
+    }
+
+    #[test]
+    fn v2_water_respects_column_and_world_rules() {
+        for seed in [2026u64, 1234, 42] {
+            let generator = WorldGen::new(seed);
+            let mut sample = Vec::new();
+            'scan: for z in (-240..=240).step_by(9) {
+                for x in (-240..=240).step_by(9) {
+                    if generator.water_top_at(x, z).is_some() {
+                        sample.push((x, z));
+                        if sample.len() >= 80 {
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+            assert!(!sample.is_empty(), "seed {seed} : aucune colonne d'eau");
+            let mut water_blocks = 0usize;
+            for (wx, wz) in sample {
+                let height = generator.height_at(wx, wz);
+                let top = generator.water_top_at(wx, wz).expect("colonne d'eau");
+                assert!(
+                    (4..=MAX_SURFACE_HEIGHT).contains(&height),
+                    "lit hors bornes : {height}"
+                );
+                assert!(
+                    top > height,
+                    "water_top ({top}) doit dominer le lit ({height})"
+                );
+                assert!(top <= MAX_SURFACE_HEIGHT, "water_top hors bornes : {top}");
+                let (low, local) = ChunkPos::from_world(wx, height + 1, wz);
+                let (high, _) = ChunkPos::from_world(wx, top + 1, wz);
+                let lx = local[0];
+                let lz = local[2];
+                // Génère les chunks verticaux de la colonne, du lit jusqu'à un bloc au-dessus
+                // de la surface, et vérifie chaque altitude.
+                for cy in low.y..=high.y {
+                    let pos = ChunkPos::new(low.x, cy, low.z);
+                    let chunk = generator.generate_chunk(pos);
+                    let origin_y = pos.origin().y;
+                    for ly in 0..CHUNK_SIZE_I as usize {
+                        let wy = origin_y + ly as i32;
+                        let id = chunk.get(lx, ly, lz);
+                        if id == Block::Water.id() {
+                            water_blocks += 1;
+                            assert!(wy > height, "eau sous le sol en ({wx},{wy},{wz})");
+                            assert!(wy <= top, "eau au-dessus de water_top en ({wx},{wy},{wz})");
+                            assert!(wy >= 5, "eau trop proche de la roche-mère");
+                        }
+                        if wy > height && wy <= top {
+                            assert_eq!(
+                                id,
+                                Block::Water.id(),
+                                "colonne d'eau incomplète en ({wx},{wy},{wz})"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(water_blocks > 0, "seed {seed} : aucune eau générée");
+        }
+    }
+
+    #[test]
+    fn v2_sea_is_filled_to_sea_level_and_bedrock_is_intact() {
+        let generator = WorldGen::new(2026);
+        let mut checked_sea = 0usize;
+        for z in (-200..=200).step_by(4) {
+            for x in (-200..=200).step_by(4) {
+                let height = generator.height_at(x, z);
+                if height < SEA_LEVEL {
+                    assert_eq!(generator.biome_at(x, z), Biome::Mer);
+                    assert_eq!(generator.water_top_at(x, z), Some(SEA_LEVEL));
+                    // La couche supérieure de la mer est bien de l'eau, le socle intact.
+                    let (pos, local) = ChunkPos::from_world(x, SEA_LEVEL, z);
+                    let chunk = generator.generate_chunk(pos);
+                    assert_eq!(chunk.get(local[0], local[1], local[2]), Block::Water.id());
+                    let (bottom_pos, local) = ChunkPos::from_world(x, 0, z);
+                    let bottom = generator.generate_chunk(bottom_pos);
+                    assert_eq!(
+                        bottom.get(local[0], local[1], local[2]),
+                        Block::Bedrock.id(),
+                        "roche-mère modifiée en ({x},0,{z})"
+                    );
+                    checked_sea += 1;
+                } else {
+                    assert_ne!(generator.biome_at(x, z), Biome::Mer);
+                }
+            }
+        }
+        assert!(checked_sea > 0, "aucune colonne de mer dans l'échantillon");
+    }
+
+    #[test]
+    fn v2_water_is_contiguous_and_absent_at_spawn() {
+        for seed in 0..50u64 {
+            let generator = WorldGen::new(seed);
+            for dz in -3..=3 {
+                for dx in -3..=3 {
+                    let x = SPAWN_X + dx;
+                    let z = SPAWN_Z + dz;
+                    assert!(
+                        generator.water_top_at(x, z).is_none(),
+                        "seed {seed} : eau dans la clairière de spawn en ({x},{z})"
+                    );
+                    assert_ne!(generator.biome_at(x, z), Biome::Mer);
+                    assert_ne!(generator.biome_at(x, z), Biome::Riviere);
+                    assert_ne!(generator.biome_at(x, z), Biome::Lac);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v2_biome_transitions_hold_across_multiple_seeds() {
+        for seed in [1234u64, 42, 7] {
+            let generator = WorldGen::new(seed);
+            for line in [-240, 40, 280] {
+                let mut previous_height = generator.height_at(-400, line);
+                for x in -399..=400 {
+                    let height = generator.height_at(x, line);
+                    let near_spawn = (x - SPAWN_X).abs() <= 16 && (line - SPAWN_Z).abs() <= 16;
+                    if !near_spawn {
+                        assert!(
+                            (height - previous_height).abs() <= 4,
+                            "seed {seed}, ({x}, {line}) : {previous_height} -> {height}"
+                        );
+                    }
+                    previous_height = height;
+                }
+            }
+        }
     }
 
     #[test]

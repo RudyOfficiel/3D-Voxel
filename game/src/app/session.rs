@@ -757,9 +757,9 @@ pub(super) fn handle_interactions(
             } else if let (Some(block), Some(hit)) = (item.block(), block_hit) {
                 let place = hit.place_at;
                 let inside_world = (0..aube_engine::world::WORLD_HEIGHT).contains(&place.y);
-                if inside_world
-                    && session.world.get_block(place.x, place.y, place.z) == Block::Air.id()
-                {
+                let target = session.world.get_block(place.x, place.y, place.z);
+                // Poser dans une case vide ou dans l'eau est autorisé : le bloc remplace l'eau.
+                if inside_world && (target == Block::Air.id() || target == Block::Water.id()) {
                     let cell = Aabb::new(
                         Vec3::new(place.x as f32, place.y as f32, place.z as f32),
                         Vec3::new(
@@ -1595,6 +1595,63 @@ mod tests {
             "événements : {events:?}"
         );
         assert_eq!(session.world.get_block(8, 61, 5), Block::Stone.id());
+        assert_eq!(session.player.inventory.count_item(ItemId::Stone), 0);
+    }
+
+    #[test]
+    fn targeting_crosses_water_and_reaches_the_solid_block_behind() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 3);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Stone.id())
+        );
+        for z in 4..=6 {
+            assert!(
+                session.world.set_block(8, 61, z, Block::Water.id()),
+                "colonne d'eau posée en z = {z}"
+            );
+        }
+        let input = InputState::new();
+        handle_interactions(&mut session, pose, &input, 1.0 / 60.0);
+        assert_eq!(
+            session.target_outline,
+            Some(target),
+            "l'eau ne doit pas arrêter le rayon de visée"
+        );
+    }
+
+    #[test]
+    fn placing_a_block_replaces_water_and_targets_through_water() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 3);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Stone.id())
+        );
+        for z in 4..=6 {
+            assert!(
+                session.world.set_block(8, 61, z, Block::Water.id()),
+                "colonne d'eau posée en z = {z}"
+            );
+        }
+        session.player.inventory.add_item(ItemId::Stone, 1);
+        let mut place = InputState::new();
+        place.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &place, 1.0 / 60.0);
+        let events = session.take_events();
+        assert!(
+            events.contains(&GameEvent::PlaceBlock(Block::Stone)),
+            "événements : {events:?}"
+        );
+        assert_eq!(
+            session.world.get_block(8, 61, 4),
+            Block::Stone.id(),
+            "le bloc posé remplace l'eau"
+        );
+        assert_eq!(session.world.get_block(8, 61, 5), Block::Water.id());
         assert_eq!(session.player.inventory.count_item(ItemId::Stone), 0);
     }
 

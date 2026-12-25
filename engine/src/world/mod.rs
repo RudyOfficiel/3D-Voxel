@@ -13,7 +13,7 @@ pub use generator::{
     is_supported_generator_version,
 };
 
-use crate::voxel::block::{Block, BlockId, is_solid_id};
+use crate::voxel::block::{Block, BlockId, is_solid_id, is_water_id};
 use crate::voxel::chunk::{CHUNK_SIZE, Chunk, ChunkPos};
 
 /// Résultat d'une passe de streaming.
@@ -187,10 +187,22 @@ impl World {
         }
     }
 
+    /// Bloc aux coordonnées monde (alias de [`World::get_block`]).
+    #[inline]
+    pub fn block_at(&self, x: i32, y: i32, z: i32) -> BlockId {
+        self.get_block(x, y, z)
+    }
+
     /// Vrai si le bloc est solide.
     #[inline]
     pub fn is_solid(&self, x: i32, y: i32, z: i32) -> bool {
         is_solid_id(self.get_block(x, y, z))
+    }
+
+    /// Vrai si le bloc est de l'eau (liquide non solide).
+    #[inline]
+    pub fn is_water(&self, x: i32, y: i32, z: i32) -> bool {
+        is_water_id(self.get_block(x, y, z))
     }
 
     /// Modifie un bloc. Renvoie faux si le chunk n'est pas chargé, si la hauteur est hors monde

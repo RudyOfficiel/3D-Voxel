@@ -28,7 +28,7 @@ use aube_engine::renderer::mesh::MeshData;
 use aube_engine::renderer::{CameraFrame, EguiHost, FrameData, Renderer};
 use aube_engine::save::{SaveManager, WorldSummary};
 use aube_engine::voxel::block::{Block, tile};
-use aube_engine::voxel::mesher::mesh_chunk;
+use aube_engine::voxel::mesher::mesh_chunk_layers;
 use aube_engine::world::World;
 use aube_engine::world::day_night::sky_at;
 
@@ -891,8 +891,9 @@ fn upload_dirty_meshes_limited(
     let count = dirty.len();
     for pos in dirty {
         if let Some(chunk) = world.chunk(pos) {
-            let mesh = mesh_chunk(chunk, pos.origin(), &|x, y, z| world.get_block(x, y, z));
-            renderer.upload_chunk(pos, &mesh);
+            let meshes =
+                mesh_chunk_layers(chunk, pos.origin(), &|x, y, z| world.get_block(x, y, z));
+            renderer.upload_chunk(pos, &meshes.opaque, &meshes.water);
         }
     }
     count

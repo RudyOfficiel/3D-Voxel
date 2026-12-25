@@ -161,6 +161,7 @@ impl Drops {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aube_engine::voxel::block::Block;
     use glam::IVec3;
 
     fn loaded_world() -> World {
@@ -274,5 +275,49 @@ mod tests {
         full.add_item(ItemId::Dirt, 64 * 36);
         assert!(drops.collect(&mut full, spawn).is_empty());
         assert_eq!(drops.len(), 2);
+    }
+
+    #[test]
+    fn items_fall_through_water_to_the_bed_and_remain_collectable() {
+        let mut world = loaded_world();
+        let spawn = world.spawn_point();
+        let h = world.generator().height_at(8, 8);
+        // Colonne d'eau au-dessus d'un fond solide, au centre du bloc du spawn.
+        for y in (h + 3)..=(h + 5) {
+            let _ = world.set_block(8, y, 8, Block::Air.id());
+        }
+        let _ = world.set_block(8, h - 2, 8, Block::Stone.id());
+        for y in (h - 1)..=(h + 2) {
+            let _ = world.set_block(8, y, 8, Block::Water.id());
+        }
+        assert!(world.is_water(8, h, 8));
+
+        let mut drops = Drops::new();
+        let start = Vec3::new(8.5, h as f32 + 4.5, 8.5);
+        drops.spawn(ItemId::Stone, 1, start);
+        for _ in 0..300 {
+            drops.update(1.0 / 60.0, &world);
+        }
+        assert_eq!(drops.len(), 1);
+        let drop = &drops.list()[0];
+        let bed_top = (h - 1) as f32;
+        assert!(
+            (drop.position.y - bed_top).abs() < 0.05,
+            "l'objet doit reposer au fond de l'eau : y = {}, attendu {}",
+            drop.position.y,
+            bed_top
+        );
+        assert!(world.is_water(8, h, 8), "l'objet est bien sous l'eau");
+        assert!(drop.velocity.length() < 0.2);
+        assert!(
+            world.is_solid(8, h - 2, 8),
+            "le fond sous l'objet est solide"
+        );
+
+        let mut inventory = Inventory::new();
+        let gained = drops.collect(&mut inventory, drop.position);
+        assert_eq!(gained, vec![(ItemId::Stone, 1)]);
+        assert_eq!(inventory.count_item(ItemId::Stone), 1);
+        assert!(spawn.y > 0.0);
     }
 }

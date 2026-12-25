@@ -13,6 +13,12 @@ use crate::inventory::ItemId;
 
 const GRAVITY: f32 = 24.0;
 const TERMINAL_SPEED: f32 = 48.0;
+/// Accélération de flottaison dans l'eau (compense la gravité et fait remonter).
+const WATER_BUOYANCY: f32 = 34.0;
+/// Vitesse de remontée maximale d'une créature dans l'eau (blocs/s).
+const WATER_RISE_SPEED: f32 = 2.5;
+/// Vitesse de chute maximale d'une créature dans l'eau (blocs/s).
+const WATER_TERMINAL_SPEED: f32 = 3.0;
 
 /// Durée de repousse de la laine d'un Sylvain tondu (secondes).
 pub const WOOL_REGROW_SECONDS: f32 = 120.0;
@@ -345,6 +351,8 @@ impl Creature {
                 self.young = false;
             }
         }
+        let in_water = body_in_water(world, self.position, self.half_width(), self.height());
+        let player_in_water = player_is_in_water(world, player_pos);
 
         let to_player = Vec3::new(
             player_pos.x - self.position.x,
@@ -362,6 +370,7 @@ impl Creature {
             CreatureKind::Roncier => {
                 // Le Roncier ne repère le joueur que s'il le voit (aucun mur entre eux).
                 let sees_player = player_alive
+                    && !player_in_water
                     && distance <= self.kind.sight_range()
                     && has_line_of_sight(world, eye, target);
                 if sees_player {
@@ -385,7 +394,7 @@ impl Creature {
         }
 
         // Direction et vitesse souhaitées.
-        let desired: Vec3;
+        let mut desired: Vec3;
         let mut speed: f32;
         let mut attack = None;
         match self.state {
@@ -396,8 +405,18 @@ impl Creature {
                         self.wander_dir = Vec3::ZERO;
                         self.state_timer = rng.range(1.2, 3.0);
                     } else {
-                        let angle = rng.range(0.0, std::f32::consts::TAU);
-                        self.wander_dir = Vec3::new(angle.cos(), 0.0, angle.sin());
+                        // Ne choisit pas une direction qui mène dans une colonne d'eau.
+                        let mut chosen = Vec3::ZERO;
+                        for _ in 0..8 {
+                            let angle = rng.range(0.0, std::f32::consts::TAU);
+                            let dir = Vec3::new(angle.cos(), 0.0, angle.sin());
+                            let ahead = self.position + dir * 1.6;
+                            if !ahead_is_water(world, ahead) {
+                                chosen = dir;
+                                break;
+                            }
+                        }
+                        self.wander_dir = chosen;
                         self.state_timer = rng.range(2.0, 4.5);
                     }
                     // Ne s'éloigne pas trop du joueur (et reste dans les chunks chargés).
@@ -433,12 +452,37 @@ impl Creature {
             }
         }
 
+        // Dans l'eau : retour vers la terre ferme la plus proche ; sur terre, l'errance évite
+        // les colonnes d'eau.
+        if in_water {
+            desired = land_direction(world, self.position).unwrap_or(Vec3::ZERO);
+            speed = if desired.length_squared() > 0.0 {
+                self.kind.walk_speed()
+            } else {
+                0.0
+            };
+        } else if self.state == AiState::Wander && desired.length_squared() > 0.01 {
+            let ahead = self.position + desired * 0.9;
+            if ahead_is_water(world, ahead) {
+                self.wander_dir = Vec3::ZERO;
+                self.state_timer = 0.0;
+                desired = Vec3::ZERO;
+                speed = 0.0;
+            }
+        }
+
         // Accélération horizontale.
         let target = desired * speed;
         let blend = 1.0 - (-10.0 * dt).exp();
         self.velocity.x += (target.x - self.velocity.x) * blend;
         self.velocity.z += (target.z - self.velocity.z) * blend;
-        self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-TERMINAL_SPEED);
+        if in_water {
+            // Poussée de flottaison : la créature remonte et se maintient à la surface.
+            self.velocity.y = (self.velocity.y + WATER_BUOYANCY * dt)
+                .clamp(-WATER_TERMINAL_SPEED, WATER_RISE_SPEED);
+        } else {
+            self.velocity.y = (self.velocity.y - GRAVITY * dt).max(-TERMINAL_SPEED);
+        }
 
         // Saut par-dessus un obstacle lorsqu'elle avance.
         if self.on_ground && desired.length_squared() > 0.01 && speed > 0.0 {
@@ -724,6 +768,9 @@ impl Creatures {
             let Some(surface_y) = find_ground(world, x, z) else {
                 continue;
             };
+            if world.is_water(x, surface_y, z) || world.is_water(x, surface_y + 1, z) {
+                continue;
+            }
             let ground = world.get_block(x, surface_y - 1, z);
             let on_grass = ground == Block::Grass.id();
             let on_sand = ground == Block::Sand.id();
@@ -805,16 +852,104 @@ pub fn has_line_of_sight(world: &World, from: Vec3, to: Vec3) -> bool {
     .is_none()
 }
 
-/// Altitude de la première case d'air au-dessus d'un sol solide (avec deux cases de dégagement).
+/// Altitude de la première case d'air au-dessus d'un sol solide (avec deux cases d'air de
+/// dégagement). Une colonne d'eau n'est jamais un sol d'apparition.
 pub fn find_ground(world: &World, x: i32, z: i32) -> Option<i32> {
     let mut y = WORLD_HEIGHT - 3;
+    let air = Block::Air.id();
     while y >= 1 {
-        if world.is_solid(x, y, z) && !world.is_solid(x, y + 1, z) && !world.is_solid(x, y + 2, z) {
+        if world.is_solid(x, y, z)
+            && world.get_block(x, y + 1, z) == air
+            && world.get_block(x, y + 2, z) == air
+        {
             return Some(y + 1);
         }
         y -= 1;
     }
     None
+}
+
+/// Vrai si le point (bloc contenant `point`) est dans l'eau.
+fn point_in_water(world: &World, point: Vec3) -> bool {
+    world.is_water(
+        point.x.floor() as i32,
+        point.y.floor() as i32,
+        point.z.floor() as i32,
+    )
+}
+
+/// Vrai si la colonne juste devant `point` contient de l'eau (au niveau du corps ou juste sous
+/// les pieds, pour éviter de quitter une berge).
+fn ahead_is_water(world: &World, point: Vec3) -> bool {
+    [-0.4f32, 0.2, 0.8, 1.3]
+        .iter()
+        .any(|&dy| point_in_water(world, point + Vec3::new(0.0, dy, 0.0)))
+}
+
+/// Vrai si le joueur est dans l'eau (pieds, torse ou tête).
+fn player_is_in_water(world: &World, player_pos: Vec3) -> bool {
+    [0.1f32, 0.9, 1.4]
+        .iter()
+        .any(|&dy| point_in_water(world, player_pos + Vec3::new(0.0, dy, 0.0)))
+}
+
+/// Vrai si la boîte de la créature recouvre au moins un bloc d'eau.
+fn body_in_water(world: &World, feet: Vec3, half_width: f32, height: f32) -> bool {
+    let aabb = Aabb::from_feet(feet, half_width, height);
+    let min_x = aabb.min.x.floor() as i32;
+    let max_x = (aabb.max.x - 0.001).floor() as i32;
+    let min_y = aabb.min.y.floor() as i32;
+    let max_y = (aabb.max.y - 0.001).floor() as i32;
+    let min_z = aabb.min.z.floor() as i32;
+    let max_z = (aabb.max.z - 0.001).floor() as i32;
+    for y in min_y..=max_y {
+        for z in min_z..=max_z {
+            for x in min_x..=max_x {
+                if world.is_water(x, y, z) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Direction horizontale vers la terre ferme la plus proche autour d'une créature dans l'eau.
+fn land_direction(world: &World, pos: Vec3) -> Option<Vec3> {
+    let px = pos.x.floor() as i32;
+    let py = pos.y.floor() as i32;
+    let pz = pos.z.floor() as i32;
+    let mut best: Option<(i32, Vec3)> = None;
+    for dz in -8..=8 {
+        for dx in -8..=8 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let dist2 = dx * dx + dz * dz;
+            if dist2 > 64 || best.is_some_and(|(best_dist, _)| dist2 >= best_dist) {
+                continue;
+            }
+            let x = px + dx;
+            let z = pz + dz;
+            let mut water_column = false;
+            let mut has_land = false;
+            for y in (py - 1)..=(py + 2) {
+                if world.is_water(x, y, z) {
+                    water_column = true;
+                }
+                if world.is_solid(x, y, z) && world.get_block(x, y + 1, z) == Block::Air.id() {
+                    has_land = true;
+                }
+            }
+            if !water_column && has_land {
+                best = Some((
+                    dist2,
+                    Vec3::new(dx as f32, 0.0, dz as f32).normalize_or_zero(),
+                ));
+            }
+        }
+    }
+    best.map(|(_, dir)| dir)
 }
 
 /// Intersection rayon / boîte englobante (méthode des dalles). Renvoie la distance d'entrée.
@@ -1253,6 +1388,135 @@ mod tests {
         assert!(!baby.young, "le petit doit devenir adulte");
         assert_eq!(baby.growth_timer, 0.0);
         assert!(baby.can_be_sheared());
+    }
+
+    /// Plateforme suspendue avec une piscine de 5×3 blocs (surface au niveau de la berge, y = 45).
+    fn pool_platform(world: &mut World) {
+        flat_platform(world, 44);
+        for x in 8..=12 {
+            for z in 8..=10 {
+                // Colonne pleine jusqu'au fond de la piscine : pas de vide sous l'eau.
+                for y in 1..=41 {
+                    let _ = world.set_block(x, y, z, Block::Stone.id());
+                }
+                for y in 42..=44 {
+                    let _ = world.set_block(x, y, z, Block::Water.id());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn find_ground_never_returns_a_water_column() {
+        let mut world = loaded_world(2);
+        pool_platform(&mut world);
+        assert_eq!(find_ground(&world, 10, 9), None);
+        assert_eq!(find_ground(&world, 7, 9), Some(45));
+    }
+
+    #[test]
+    fn creature_in_water_floats_and_returns_to_land() {
+        let mut world = loaded_world(2);
+        pool_platform(&mut world);
+        let player = Vec3::new(4.5, 45.0, 9.5);
+        let mut rng = Rng::new(21);
+        let mut sylvain = Creature::new(
+            1,
+            CreatureKind::Sylvain,
+            Vec3::new(10.5, 42.05, 9.5),
+            &mut rng,
+        );
+        sylvain.wander_dir = Vec3::ZERO;
+        sylvain.state_timer = 100.0;
+        assert!(body_in_water(
+            &world,
+            sylvain.position,
+            sylvain.half_width(),
+            sylvain.height()
+        ));
+        let mut reached_land = false;
+        for _ in 0..900 {
+            sylvain.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
+            if !body_in_water(
+                &world,
+                sylvain.position,
+                sylvain.half_width(),
+                sylvain.height(),
+            ) && sylvain.on_ground
+            {
+                reached_land = true;
+                break;
+            }
+        }
+        assert!(
+            reached_land,
+            "la créature doit flotter puis regagner la terre : {:?}",
+            sylvain.position
+        );
+        assert!(
+            (sylvain.position.y - 45.0).abs() < 0.2,
+            "la créature doit finir sur la berge : y = {}",
+            sylvain.position.y
+        );
+    }
+
+    #[test]
+    fn roncier_does_not_chase_a_player_in_water() {
+        let mut world = loaded_world(2);
+        pool_platform(&mut world);
+        let player = Vec3::new(10.5, 42.5, 9.5);
+        assert!(player_is_in_water(&world, player));
+        let mut rng = Rng::new(3);
+        let mut roncier = Creature::new(
+            1,
+            CreatureKind::Roncier,
+            Vec3::new(6.5, 45.0, 9.5),
+            &mut rng,
+        );
+        roncier.wander_dir = Vec3::ZERO;
+        roncier.state_timer = 100.0;
+        let mut attacks = 0;
+        for _ in 0..300 {
+            if roncier
+                .update(1.0 / 60.0, &world, player, 0.0, true, &mut rng)
+                .is_some()
+            {
+                attacks += 1;
+            }
+        }
+        assert_eq!(attacks, 0, "aucune attaque depuis l'eau");
+        assert_ne!(roncier.state, AiState::Chase);
+    }
+
+    #[test]
+    fn wandering_creature_does_not_walk_into_water() {
+        let mut world = loaded_world(2);
+        pool_platform(&mut world);
+        let player = Vec3::new(4.5, 45.0, 9.5);
+        let mut rng = Rng::new(5);
+        let start = Vec3::new(7.4, 45.0, 9.5);
+        let mut sylvain = Creature::new(1, CreatureKind::Sylvain, start, &mut rng);
+        sylvain.wander_dir = Vec3::new(1.0, 0.0, 0.0); // droit vers la piscine
+        sylvain.state_timer = 100.0;
+        sylvain.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
+        assert!(
+            sylvain.horizontal_distance_to(start) < 0.05,
+            "la créature doit s'arrêter au bord de l'eau"
+        );
+        let mut entered_water = false;
+        for _ in 0..180 {
+            sylvain.update(1.0 / 60.0, &world, player, 0.0, true, &mut rng);
+            if body_in_water(
+                &world,
+                sylvain.position,
+                sylvain.half_width(),
+                sylvain.height(),
+            ) {
+                entered_water = true;
+                break;
+            }
+        }
+        assert!(!entered_water, "l'errance ne doit pas entrer dans l'eau");
     }
 
     #[test]

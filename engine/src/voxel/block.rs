@@ -17,6 +17,8 @@ pub enum Block {
     Planks = 7,
     CraftingTable = 8,
     Bedrock = 9,
+    /// Eau statique (mers, rivières, lacs), transparente et non solide (v0.3.0).
+    Water = 10,
     /// Grès du sous-sol désertique (v0.3.0).
     Sandstone = 15,
 }
@@ -111,9 +113,10 @@ pub mod tile {
     pub const RAW_MEAT: u8 = 35;
     pub const COOKED_MEAT: u8 = 36;
     pub const SANDSTONE: u8 = 37;
+    pub const WATER: u8 = 38;
 
     /// Nombre de tuiles peintes dans l'atlas.
-    pub const TILE_COUNT: u8 = 38;
+    pub const TILE_COUNT: u8 = 39;
 
     /// Dimensions de l'atlas.
     pub const ATLAS_COLS: u32 = 8;
@@ -137,6 +140,7 @@ impl Block {
             7 => Some(Block::Planks),
             8 => Some(Block::CraftingTable),
             9 => Some(Block::Bedrock),
+            10 => Some(Block::Water),
             15 => Some(Block::Sandstone),
             _ => None,
         }
@@ -159,19 +163,29 @@ impl Block {
         Block::Sandstone,
     ];
 
-    /// Vrai si le bloc occupe son volume (tous sauf l'air dans cette version).
+    /// Vrai si le bloc occupe son volume et bloque les déplacements.
     pub const fn is_solid(self) -> bool {
-        !matches!(self, Block::Air)
+        !matches!(self, Block::Air | Block::Water)
     }
 
     /// Vrai si le bloc masque totalement la face de son voisin.
     pub const fn is_opaque(self) -> bool {
-        !matches!(self, Block::Air)
+        !matches!(self, Block::Air | Block::Water)
+    }
+
+    /// Vrai si le bloc est un liquide (seule l'eau l'est en v0.3.0).
+    pub const fn is_liquid(self) -> bool {
+        matches!(self, Block::Water)
+    }
+
+    /// Vrai si le bloc est de l'eau.
+    pub const fn is_water(self) -> bool {
+        matches!(self, Block::Water)
     }
 
     /// Vrai si le joueur peut casser ce bloc.
     pub const fn is_breakable(self) -> bool {
-        !matches!(self, Block::Air | Block::Bedrock)
+        !matches!(self, Block::Air | Block::Bedrock | Block::Water)
     }
 
     /// Tuile d'atlas pour une face donnée.
@@ -199,6 +213,7 @@ impl Block {
                 _ => TABLE_SIDE,
             },
             Block::Bedrock => BEDROCK,
+            Block::Water => WATER,
             Block::Sandstone => SANDSTONE,
         }
     }
@@ -216,6 +231,7 @@ impl Block {
             Block::Planks => "Planches",
             Block::CraftingTable => "Établi",
             Block::Bedrock => "Socle",
+            Block::Water => "Eau",
             Block::Sandstone => "Grès",
         }
     }
@@ -224,13 +240,19 @@ impl Block {
 /// Vrai si l'identifiant correspond à un bloc solide.
 #[inline]
 pub const fn is_solid_id(id: BlockId) -> bool {
-    id != Block::Air as BlockId
+    id != Block::Air as BlockId && id != Block::Water as BlockId
 }
 
 /// Vrai si l'identifiant correspond à un bloc opaque (masque les faces voisines).
 #[inline]
 pub const fn is_opaque_id(id: BlockId) -> bool {
-    id != Block::Air as BlockId
+    id != Block::Air as BlockId && id != Block::Water as BlockId
+}
+
+/// Vrai si l'identifiant correspond à de l'eau.
+#[inline]
+pub const fn is_water_id(id: BlockId) -> bool {
+    id == Block::Water as BlockId
 }
 
 #[cfg(test)]
@@ -239,16 +261,36 @@ mod tests {
 
     #[test]
     fn ids_round_trip() {
-        for id in (0..=9u16).chain(std::iter::once(15)) {
+        for id in (0..=10u16).chain(std::iter::once(15)) {
             let block = Block::from_id(id).unwrap();
             assert_eq!(block.id(), id);
         }
-        // Identifiants réservés (eau, minerais) pas encore utilisés à l'étape A.
-        for id in 10..=14u16 {
+        // Identifiants réservés (minerais, coffre) pas encore utilisés à l'étape B.
+        for id in 11..=14u16 {
             assert!(Block::from_id(id).is_none());
         }
         assert_eq!(Block::from_id(15), Some(Block::Sandstone));
         assert!(Block::from_id(999).is_none());
+    }
+
+    #[test]
+    fn water_is_liquid_transparent_and_not_solid() {
+        assert_eq!(Block::Water.id(), 10);
+        assert_eq!(Block::from_id(10), Some(Block::Water));
+        assert!(Block::Water.is_liquid());
+        assert!(Block::Water.is_water());
+        assert!(!Block::Water.is_solid());
+        assert!(!Block::Water.is_opaque());
+        assert!(!Block::Water.is_breakable());
+        assert!(!Block::Stone.is_liquid());
+        assert!(Block::Stone.is_solid() && Block::Stone.is_opaque());
+        assert!(Block::Stone.is_breakable());
+        assert!(!is_solid_id(Block::Water.id()));
+        assert!(!is_opaque_id(Block::Water.id()));
+        assert!(is_water_id(Block::Water.id()));
+        assert!(is_solid_id(Block::Stone.id()));
+        assert!(!is_water_id(Block::Stone.id()));
+        assert!(!Block::PLACEABLE.contains(&Block::Water));
     }
 
     #[test]

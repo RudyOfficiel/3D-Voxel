@@ -167,7 +167,7 @@ pub fn step_sound(block: Block) -> &'static str {
         Block::Stone | Block::Bedrock | Block::Sandstone => "step_stone",
         Block::Log | Block::Planks | Block::CraftingTable => "step_wood",
         Block::Leaves => "step_leaves",
-        Block::Air => "step_dirt",
+        Block::Water | Block::Air => "step_dirt",
     }
 }
 

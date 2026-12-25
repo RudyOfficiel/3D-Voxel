@@ -1,9 +1,10 @@
-//! Construction du maillage d'un chunk : culling des faces cachées, occlusion ambiante par sommet.
+//! Construction du maillage d'un chunk : culling des faces cachées, occlusion ambiante par sommet
+//! et maillage séparé pour l'eau transparente.
 
 use glam::{IVec3, Vec3};
 
 use crate::renderer::mesh::{MeshData, Vertex};
-use crate::voxel::block::{Block, BlockId, Face, is_opaque_id, tile};
+use crate::voxel::block::{Block, BlockId, Face, is_opaque_id, is_water_id, tile};
 use crate::voxel::chunk::{CHUNK_SIZE, CHUNK_SIZE_I, Chunk};
 
 /// Description géométrique d'une face : coins dans l'ordre bas-gauche, bas-droite, haut-droite, haut-gauche
@@ -62,6 +63,9 @@ const FACE_SHADE: [f32; 6] = [0.80, 0.82, 0.55, 1.0, 0.86, 0.88];
 /// Facteurs d'occlusion ambiante pour 0, 1, 2 ou 3 voisins bloquants.
 const AO_FACTORS: [f32; 4] = [0.45, 0.62, 0.80, 1.0];
 
+/// Hauteur de la face supérieure de l'eau affleurante (7/8 de bloc).
+const WATER_SURFACE_HEIGHT: f32 = 0.875;
+
 /// Rectangle UV d'une tuile dans l'atlas, avec une marge d'un demi-texel.
 pub fn tile_uv(tile_index: u8) -> [f32; 4] {
     let col = (tile_index as u32 % tile::ATLAS_COLS) as f32;
@@ -77,19 +81,26 @@ pub fn tile_uv(tile_index: u8) -> [f32; 4] {
     [u0, v0, u1, v1]
 }
 
-/// Construit le maillage d'un chunk.
+/// Maillages d'un chunk : scène opaque et eau transparente.
+#[derive(Clone, Debug, Default)]
+pub struct ChunkMeshes {
+    pub opaque: MeshData,
+    pub water: MeshData,
+}
+
+/// Construit les deux maillages d'un chunk (opaque et eau).
 ///
 /// Les voisins situés dans le chunk sont lus directement ; `get_block` n'est appelé que pour les
 /// coordonnées extérieures (chunks voisins), ce qui permet le culling et l'occlusion ambiante aux
 /// frontières. `origin` est l'origine monde du chunk.
-pub fn mesh_chunk(
+pub fn mesh_chunk_layers(
     chunk: &Chunk,
     origin: IVec3,
     get_block: &dyn Fn(i32, i32, i32) -> BlockId,
-) -> MeshData {
-    let mut mesh = MeshData::default();
+) -> ChunkMeshes {
+    let mut meshes = ChunkMeshes::default();
     if chunk.is_empty() {
-        return mesh;
+        return meshes;
     }
 
     let lookup = |x: i32, y: i32, z: i32| -> BlockId {
@@ -122,14 +133,19 @@ pub fn mesh_chunk(
                 let Some(block) = Block::from_id(id) else {
                     continue;
                 };
-                if !block.is_solid() {
-                    continue;
-                }
                 let base = [
                     origin.x + lx as i32,
                     origin.y + ly as i32,
                     origin.z + lz as i32,
                 ];
+
+                if block.is_water() {
+                    emit_water_faces(base, &geometries, &lookup, &mut meshes.water);
+                    continue;
+                }
+                if !block.is_solid() {
+                    continue;
+                }
 
                 for face in Face::ALL {
                     let geom = &geometries[face.index()];
@@ -176,6 +192,7 @@ pub fn mesh_chunk(
                         };
                     }
 
+                    let mesh = &mut meshes.opaque;
                     let start = mesh.vertices.len() as u32;
                     for (i, corner) in corners.iter().enumerate() {
                         mesh.vertices.push(Vertex {
@@ -212,7 +229,65 @@ pub fn mesh_chunk(
         }
     }
 
-    mesh
+    meshes
+}
+
+/// Construit le maillage opaque d'un chunk (sans l'eau).
+///
+/// Les faces d'eau sont disponibles avec [`mesh_chunk_layers`].
+pub fn mesh_chunk(
+    chunk: &Chunk,
+    origin: IVec3,
+    get_block: &dyn Fn(i32, i32, i32) -> BlockId,
+) -> MeshData {
+    mesh_chunk_layers(chunk, origin, get_block).opaque
+}
+
+/// Émet les faces visibles d'un bloc d'eau dans le maillage transparent.
+///
+/// Une face n'est dessinée que si le voisin n'est ni de l'eau ni opaque. La surface supérieure
+/// d'une eau affleurante (sans eau au-dessus) est abaissée à 7/8 de bloc, et les faces latérales
+/// suivent cette hauteur.
+fn emit_water_faces(
+    base: [i32; 3],
+    geometries: &[FaceGeometry; 6],
+    lookup: &dyn Fn(i32, i32, i32) -> BlockId,
+    mesh: &mut MeshData,
+) {
+    let water_above = is_water_id(lookup(base[0], base[1] + 1, base[2]));
+    let lowered = !water_above;
+    let [u0, v0, u1, v1] = tile_uv(tile::WATER);
+    let uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
+
+    for face in Face::ALL {
+        let geom = &geometries[face.index()];
+        let n = geom.normal;
+        let neighbor = lookup(base[0] + n[0], base[1] + n[1], base[2] + n[2]);
+        if is_water_id(neighbor) || is_opaque_id(neighbor) {
+            continue;
+        }
+        let normal = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32);
+        let start = mesh.vertices.len() as u32;
+        for (i, corner) in geom.corners.iter().enumerate() {
+            let local_y = if lowered && corner[1] == 1 {
+                WATER_SURFACE_HEIGHT
+            } else {
+                corner[1] as f32
+            };
+            mesh.vertices.push(Vertex {
+                position: [
+                    (base[0] + corner[0] as i32) as f32,
+                    base[1] as f32 + local_y,
+                    (base[2] + corner[2] as i32) as f32,
+                ],
+                normal: normal.to_array(),
+                uv: uvs[i],
+                shade: FACE_SHADE[face.index()],
+            });
+        }
+        mesh.indices
+            .extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
+    }
 }
 
 #[cfg(test)]
@@ -227,12 +302,18 @@ mod tests {
         mesh_chunk(&chunk, IVec3::ZERO, &|_, _, _| Block::Air.id())
     }
 
+    fn water_layers(chunk: &Chunk) -> ChunkMeshes {
+        mesh_chunk_layers(chunk, IVec3::ZERO, &|_, _, _| Block::Air.id())
+    }
+
     #[test]
     fn empty_chunk_produces_no_geometry() {
         let chunk = Chunk::new();
-        let mesh = mesh_chunk(&chunk, IVec3::ZERO, &|_, _, _| Block::Air.id());
-        assert!(mesh.vertices.is_empty());
-        assert!(mesh.indices.is_empty());
+        let layers = mesh_chunk_layers(&chunk, IVec3::ZERO, &|_, _, _| Block::Air.id());
+        assert!(layers.opaque.vertices.is_empty());
+        assert!(layers.opaque.indices.is_empty());
+        assert!(layers.water.vertices.is_empty());
+        assert!(layers.water.indices.is_empty());
     }
 
     #[test]
@@ -319,5 +400,89 @@ mod tests {
             "un coin devrait être fortement assombri : {min_shade}"
         );
         assert!((max_shade - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn water_is_meshed_separately_with_a_lowered_surface() {
+        let mut chunk = Chunk::new();
+        chunk.set(4, 4, 4, Block::Water.id());
+        let layers = water_layers(&chunk);
+        assert!(layers.opaque.is_empty(), "l'eau n'entre pas dans l'opaque");
+        assert_eq!(layers.water.vertices.len(), 24);
+        assert_eq!(layers.water.indices.len(), 36);
+        let max_y = layers
+            .water
+            .vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            (max_y - 4.875).abs() < 1e-5,
+            "surface d'eau abaissée : {max_y}"
+        );
+        for triangle in layers.water.indices.as_chunks::<3>().0 {
+            let a = Vec3::from_array(layers.water.vertices[triangle[0] as usize].position);
+            let b = Vec3::from_array(layers.water.vertices[triangle[1] as usize].position);
+            let c = Vec3::from_array(layers.water.vertices[triangle[2] as usize].position);
+            let normal = Vec3::from_array(layers.water.vertices[triangle[0] as usize].normal);
+            assert!((b - a).cross(c - a).dot(normal) >= 0.0);
+        }
+    }
+
+    #[test]
+    fn adjacent_water_blocks_do_not_emit_a_shared_face() {
+        let mut chunk = Chunk::new();
+        chunk.set(4, 4, 4, Block::Water.id());
+        chunk.set(5, 4, 4, Block::Water.id());
+        let layers = water_layers(&chunk);
+        assert_eq!(layers.water.vertices.len(), 10 * 4);
+        assert_eq!(layers.water.indices.len(), 10 * 6);
+    }
+
+    #[test]
+    fn water_skips_faces_against_stone_and_stone_keeps_its_face() {
+        let mut chunk = Chunk::new();
+        chunk.set(4, 4, 4, Block::Stone.id());
+        chunk.set(5, 4, 4, Block::Water.id());
+        let layers = water_layers(&chunk);
+        // La pierre garde ses 6 faces : l'eau n'est pas opaque.
+        assert_eq!(layers.opaque.vertices.len(), 6 * 4);
+        // L'eau n'a pas de face contre la pierre : 5 faces visibles.
+        assert_eq!(layers.water.vertices.len(), 5 * 4);
+        assert!(
+            layers
+                .water
+                .vertices
+                .iter()
+                .all(|vertex| vertex.normal != [-1.0, 0.0, 0.0]),
+            "aucune face d'eau ne doit regarder la pierre"
+        );
+        assert!(
+            layers
+                .opaque
+                .vertices
+                .iter()
+                .any(|vertex| vertex.normal == [1.0, 0.0, 0.0]),
+            "la face de pierre vers l'eau reste visible"
+        );
+    }
+
+    #[test]
+    fn water_below_water_keeps_full_height_sides() {
+        let mut chunk = Chunk::new();
+        chunk.set(4, 4, 4, Block::Water.id());
+        chunk.set(4, 5, 4, Block::Water.id());
+        let layers = water_layers(&chunk);
+        // 10 faces : 4 côtés + fond pour le bas, 4 côtés + dessus pour le haut.
+        assert_eq!(layers.water.vertices.len(), 10 * 4);
+        // Les faces latérales du bloc inférieur montent jusqu'à y = 5.0 (pas 4.875).
+        let lower_side_max = layers
+            .water
+            .vertices
+            .iter()
+            .filter(|v| v.position[1] <= 5.0 && v.normal[1] == 0.0)
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max);
+        assert!((lower_side_max - 5.0).abs() < 1e-5);
     }
 }

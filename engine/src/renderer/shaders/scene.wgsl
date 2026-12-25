@@ -69,3 +69,17 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let color = mix(lit, camera.fog_color.rgb, fog_factor * fog_factor);
     return vec4<f32>(color, 1.0);
 }
+
+// Eau transparente : même éclairage et même brouillard, mais l'alpha vient de la tuile
+// (environ 190/255) et le mélange alpha est activé par le pipeline `water_pipeline`.
+@fragment
+fn fs_water(input: VertexOutput) -> @location(0) vec4<f32> {
+    let texel = textureSample(atlas_texture, atlas_sampler, input.uv);
+    let lit = texel.rgb * input.light;
+
+    let fog_start = camera.fog_params.x;
+    let fog_end = camera.fog_params.y;
+    let fog_factor = clamp((input.view_distance - fog_start) / max(fog_end - fog_start, 0.001), 0.0, 1.0);
+    let color = mix(lit, camera.fog_color.rgb, fog_factor * fog_factor);
+    return vec4<f32>(color, texel.a);
+}

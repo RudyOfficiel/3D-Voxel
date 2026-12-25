@@ -11,6 +11,7 @@ pub struct ScenePipelines {
     pub camera_layout: wgpu::BindGroupLayout,
     pub atlas_layout: wgpu::BindGroupLayout,
     pub scene_pipeline: wgpu::RenderPipeline,
+    pub water_pipeline: wgpu::RenderPipeline,
     pub sky_pipeline: wgpu::RenderPipeline,
 }
 
@@ -104,6 +105,48 @@ pub fn create_scene_pipelines(
         cache: None,
     });
 
+    // Pipeline de l'eau transparente : mélange alpha, sans écriture de profondeur,
+    // sans culling pour voir les faces d'eau des deux côtés.
+    let water_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("water_pipeline"),
+        layout: Some(&scene_layout),
+        vertex: wgpu::VertexState {
+            module: &scene_shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(Vertex::layout())],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &scene_shader,
+            entry_point: Some("fs_water"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: color_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
     // Pipeline du ciel (plein écran, sans écriture de profondeur, dessiné en premier).
     // Il lit les mêmes uniformes de caméra et d'ambiance que la scène.
     let sky_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/sky.wgsl"));
@@ -156,6 +199,7 @@ pub fn create_scene_pipelines(
         camera_layout,
         atlas_layout,
         scene_pipeline,
+        water_pipeline,
         sky_pipeline,
     }
 }
