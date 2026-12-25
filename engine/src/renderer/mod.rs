@@ -97,6 +97,80 @@ impl CameraFrame {
     }
 }
 
+/// Compteurs d'une trame de rendu, mis à jour à chaque appel à [`Renderer::render`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RenderStats {
+    /// Chunks opaques visibles dans le champ de la caméra.
+    pub visible_chunks: usize,
+    /// Chunks ayant un maillage opaque en mémoire (comme [`Renderer::chunk_mesh_count`]).
+    pub meshed_chunks: usize,
+    /// Triangles opaques dessinés.
+    pub opaque_triangles: u64,
+    /// Triangles d'eau dessinés.
+    pub water_triangles: u64,
+    /// Total des triangles opaques et d'eau dessinés.
+    pub total_triangles: u64,
+    /// Appels de dessin de la scène : ciel et chunks opaques visibles.
+    pub scene_draw_calls: u32,
+    /// Appels de dessin des entités (0 ou 1).
+    pub entity_draw_calls: u32,
+    /// Appels de dessin de l'eau : un par chunk d'eau visible.
+    pub water_draw_calls: u32,
+    /// Appels de dessin de l'interface (0 ou 1).
+    pub ui_draw_calls: u32,
+}
+
+impl RenderStats {
+    /// Compte les maillages visibles pour une matrice vue-projection, sans allocation.
+    pub(crate) fn count_visible(
+        opaque: impl ExactSizeIterator<Item = (ChunkPos, u32)>,
+        water: impl ExactSizeIterator<Item = (ChunkPos, u32)>,
+        view_proj: Mat4,
+        has_entities: bool,
+        has_ui: bool,
+    ) -> Self {
+        let mut stats = Self {
+            meshed_chunks: opaque.len(),
+            scene_draw_calls: 1, // ciel
+            entity_draw_calls: u32::from(has_entities),
+            ui_draw_calls: u32::from(has_ui),
+            ..Self::default()
+        };
+        let frustum = Frustum::from_view_projection(view_proj);
+        let extent = Vec3::splat(CHUNK_SIZE as f32);
+        for (pos, index_count) in opaque {
+            let min = pos.origin().as_vec3();
+            if frustum.intersects_aabb(min, min + extent) {
+                stats.add_visible_opaque(index_count);
+            }
+        }
+        for (pos, index_count) in water {
+            let min = pos.origin().as_vec3();
+            if frustum.intersects_aabb(min, min + extent) {
+                stats.add_visible_water(index_count);
+            }
+        }
+        stats.total_triangles = stats.opaque_triangles + stats.water_triangles;
+        stats
+    }
+
+    fn add_visible_opaque(&mut self, index_count: u32) {
+        self.visible_chunks += 1;
+        self.opaque_triangles += u64::from(index_count) / 3;
+        self.scene_draw_calls += 1;
+    }
+
+    fn add_visible_water(&mut self, index_count: u32) {
+        self.water_triangles += u64::from(index_count) / 3;
+        self.water_draw_calls += 1;
+    }
+
+    /// Total des appels de dessin de la trame.
+    pub fn total_draw_calls(&self) -> u32 {
+        self.scene_draw_calls + self.entity_draw_calls + self.water_draw_calls + self.ui_draw_calls
+    }
+}
+
 /// Tout ce qu'il faut dessiner pour une trame.
 pub struct FrameData<'a> {
     pub camera: CameraFrame,
@@ -122,6 +196,7 @@ pub struct Renderer {
     water_meshes: HashMap<ChunkPos, GpuMesh>,
     entity_mesh: DynamicMesh,
     ui_renderer: egui_wgpu::Renderer,
+    last_stats: RenderStats,
 }
 
 impl Renderer {
@@ -217,6 +292,7 @@ impl Renderer {
             water_meshes: HashMap::new(),
             entity_mesh,
             ui_renderer,
+            last_stats: RenderStats::default(),
         })
     }
 
@@ -310,6 +386,11 @@ impl Renderer {
         self.water_meshes.len()
     }
 
+    /// Compteurs de la dernière trame rendue.
+    pub fn last_stats(&self) -> RenderStats {
+        self.last_stats
+    }
+
     /// Applique les deltas de textures egui (ajouts, mises à jour et libérations) puis les vide.
     ///
     /// À appeler quand la trame d'interface ne sera pas dessinée (changement d'écran, sortie) :
@@ -330,6 +411,20 @@ impl Renderer {
             entities,
             ui: mut ui_frame,
         } = frame;
+
+        // Compteurs de la trame : ils restent à jour même si la surface est indisponible.
+        let stats = RenderStats::count_visible(
+            self.chunk_meshes
+                .iter()
+                .map(|(pos, mesh)| (*pos, mesh.index_count)),
+            self.water_meshes
+                .iter()
+                .map(|(pos, mesh)| (*pos, mesh.index_count)),
+            camera.view_proj,
+            entities.is_some_and(|mesh| !mesh.is_empty()),
+            ui_frame.is_some(),
+        );
+        self.last_stats = stats;
 
         // Applique les textures egui (polices, images) avant d'acquérir la surface : un delta
         // ne doit jamais être perdu, même si la trame est sautée.
@@ -560,4 +655,61 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
         view_formats: &[],
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::Camera;
+    use crate::voxel::block::Block;
+    use crate::voxel::chunk::Chunk;
+    use crate::voxel::mesher::mesh_chunk_layers;
+    use glam::IVec3;
+
+    #[test]
+    fn render_stats_count_a_water_chunk_and_cull_hidden_chunks() {
+        // Un chunk avec de la pierre et de l'eau : les deux couches sont comptées séparément.
+        let mut chunk = Chunk::new();
+        chunk.set(4, 4, 4, Block::Stone.id());
+        chunk.set(5, 4, 4, Block::Water.id());
+        let layers = mesh_chunk_layers(&chunk, IVec3::ZERO, &|_, _, _| Block::Air.id());
+        assert!(layers.opaque.indices.len() % 3 == 0);
+        assert!(layers.water.indices.len() % 3 == 0);
+        assert!(!layers.opaque.is_empty() && !layers.water.is_empty());
+
+        // Chunk (0, 1, 0) devant la caméra, chunk (0, 1, 2) derrière elle.
+        let camera = Camera::new(16.0 / 9.0, 70.0);
+        let view_proj =
+            camera.view_projection(Vec3::new(8.0, 30.0, 24.0), Vec3::new(8.0, 30.0, 8.0));
+        let visible = ChunkPos::new(0, 1, 0);
+        let hidden = ChunkPos::new(0, 1, 2);
+        let opaque = [(visible, layers.opaque.indices.len() as u32), (hidden, 60)];
+        let water = [(visible, layers.water.indices.len() as u32), (hidden, 18)];
+        let stats = RenderStats::count_visible(
+            opaque.into_iter(),
+            water.into_iter(),
+            view_proj,
+            true,
+            true,
+        );
+
+        assert_eq!(stats.meshed_chunks, 2, "deux maillages opaques en mémoire");
+        assert_eq!(stats.visible_chunks, 1);
+        assert_eq!(
+            stats.opaque_triangles,
+            layers.opaque.indices.len() as u64 / 3
+        );
+        assert_eq!(stats.water_triangles, layers.water.indices.len() as u64 / 3);
+        assert_eq!(
+            stats.total_triangles,
+            stats.opaque_triangles + stats.water_triangles
+        );
+        // Ciel + chunk opaque visible pour la scène ; une passe d'eau, une d'entités, une d'interface.
+        assert_eq!(stats.scene_draw_calls, 2);
+        assert_eq!(stats.water_draw_calls, 1);
+        assert_eq!(stats.entity_draw_calls, 1);
+        assert_eq!(stats.ui_draw_calls, 1);
+        assert_eq!(stats.total_draw_calls(), 5);
+        assert!(stats.visible_chunks <= stats.meshed_chunks);
+    }
 }

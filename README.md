@@ -77,6 +77,7 @@ le terminal qui lance le jeu (cmd ou PowerShell). Un double-clic n'ouvre que la 
 | Inventaire et artisanat | `E` |
 | Pause / menu | `Échap` |
 | Plein écran | `F11` |
+| Statistiques de debug | `F3` |
 
 L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **établi** posé dans le monde.
 

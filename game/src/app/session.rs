@@ -199,6 +199,8 @@ pub(super) struct SessionStep {
     pub(super) upload_meshes: bool,
     /// Vrai si la souris doit être libérée (joueur mort ou coffre ouvert en jeu).
     pub(super) unlock_cursor: bool,
+    /// Durée du streaming de cette trame (ms), pour le panneau F3.
+    pub(super) streaming_ms: f32,
 }
 
 /// Met à jour les minuteries (notifications, statut de sauvegarde) et déclenche la sauvegarde
@@ -239,6 +241,7 @@ pub(super) fn update_session(
         unloaded: Vec::new(),
         upload_meshes: false,
         unlock_cursor: false,
+        streaming_ms: 0.0,
     };
 
     if session.input_locked() {
@@ -315,6 +318,7 @@ pub(super) fn update_session(
         let center = feet_center(session.player.position);
         let streamed = session.streaming.update_playing(&mut session.world, center);
         step.unloaded = streamed.unloaded;
+        step.streaming_ms = session.streaming.last_update_ms();
         // Déplacement, pose, casse, streaming et réapparition : on recalcule la proximité.
         refresh_workbench(session);
         session.last_pose = Some(pose);

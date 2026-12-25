@@ -3,7 +3,9 @@
 //! Le pool de génération vit dans `aube-engine`. Ce module possède le pool, les budgets par
 //! trame et le repli synchrone ; le monde reste la seule source des blocs et des modifications.
 
-use aube_engine::world::{ChunkStreamer, StreamingResult, World, WorldGen};
+use std::time::Instant;
+
+use aube_engine::world::{ChunkStreamer, StreamStats, StreamingResult, World, WorldGen};
 
 /// Requêtes de génération envoyées au pool par trame pendant le chargement initial.
 pub(super) const LOAD_CHUNKS_PER_FRAME: usize = 3;
@@ -17,8 +19,11 @@ pub(super) const PLAY_MESHES_PER_FRAME: usize = 4;
 const COLLECT_PER_FRAME: usize = 32;
 
 /// Pool de threads et budgets du streaming d'une partie.
+#[derive(Default)]
 pub(super) struct StreamingRuntime {
     streamer: Option<ChunkStreamer>,
+    /// Durée du dernier appel de streaming (ms), pour le panneau F3.
+    last_update_ms: f32,
 }
 
 impl StreamingRuntime {
@@ -29,12 +34,13 @@ impl StreamingRuntime {
         match ChunkStreamer::try_new(generator, workers) {
             Ok(streamer) => Self {
                 streamer: Some(streamer),
+                ..Self::default()
             },
             Err(err) => {
                 log::warn!(
                     "pool de génération indisponible ({err}) : repli sur le streaming synchrone"
                 );
-                Self { streamer: None }
+                Self::default()
             }
         }
     }
@@ -42,13 +48,26 @@ impl StreamingRuntime {
     /// Runtime sans threads, pour les tests et le repli explicite.
     #[cfg(test)]
     pub(super) fn synchronous() -> Self {
-        Self { streamer: None }
+        Self::default()
     }
 
     /// Vrai si les chunks sont générés sur le pool de threads.
     #[cfg(test)]
     pub(super) fn is_async(&self) -> bool {
         self.streamer.is_some()
+    }
+
+    /// Compteurs du pool de génération (zéros en mode synchrone).
+    pub(super) fn stats(&self) -> StreamStats {
+        self.streamer
+            .as_ref()
+            .map(ChunkStreamer::stats)
+            .unwrap_or_default()
+    }
+
+    /// Durée du dernier appel de streaming (ms), pour le panneau F3.
+    pub(super) fn last_update_ms(&self) -> f32 {
+        self.last_update_ms
     }
 
     /// Avance le streaming d'une trame : demande des chunks, applique les résultats prêts et
@@ -59,8 +78,11 @@ impl StreamingRuntime {
         center: glam::IVec3,
         generation_budget: usize,
     ) -> StreamingResult {
+        let started = Instant::now();
         let Some(streamer) = self.streamer.as_ref() else {
-            return world.update_streaming(center, generation_budget);
+            let result = world.update_streaming(center, generation_budget);
+            self.last_update_ms = started.elapsed().as_secs_f32() * 1000.0;
+            return result;
         };
 
         let mut result = StreamingResult::default();
@@ -75,6 +97,7 @@ impl StreamingRuntime {
                 result.loaded.push(pos);
             }
         }
+        self.last_update_ms = started.elapsed().as_secs_f32() * 1000.0;
         result
     }
 

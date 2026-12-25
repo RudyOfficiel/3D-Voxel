@@ -21,8 +21,8 @@ pub struct GeneratedChunk {
     pub chunk: Chunk,
 }
 
-/// Compteurs d'un [`ChunkStreamer`] (diagnostic, tests et futur HUD F3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Compteurs d'un [`ChunkStreamer`] (diagnostic, tests et HUD F3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StreamStats {
     /// Nombre de threads du pool.
     pub workers: usize,

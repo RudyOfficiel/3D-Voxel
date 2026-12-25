@@ -66,6 +66,6 @@ jobs:
             - Maj : courir ; Espace : sauter
             - Clic gauche : casser un bloc ou attaquer (maintenir pour miner)
             - Clic droit : poser, manger, nourrir un Sylvain (baies) ou le tondre ; touches 1 à 9 : barre rapide
-            - E : inventaire et artisanat ; Échap : pause ; F11 : plein écran
+            - E : inventaire et artisanat ; Échap : pause ; F11 : plein écran ; F3 : statistiques de debug
           files: target/release/astralith.exe
           fail_on_unmatched_files: true

@@ -10,7 +10,7 @@ mod test_support;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use glam::{IVec3, Mat4, Vec3};
 use winit::application::ApplicationHandler;
@@ -23,11 +23,12 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use aube_engine::camera::{Camera, CameraPose};
 use aube_engine::core::config::GameConfig;
 use aube_engine::core::rng::mix64;
-use aube_engine::core::{InputState, Time};
+use aube_engine::core::{FrameMetrics, InputState, Time};
 use aube_engine::renderer::mesh::MeshData;
 use aube_engine::renderer::{CameraFrame, EguiHost, FrameData, Renderer};
 use aube_engine::save::{SaveManager, WorldSummary};
 use aube_engine::voxel::block::{Block, tile};
+use aube_engine::voxel::chunk::ChunkPos;
 use aube_engine::voxel::mesher::mesh_chunk_layers;
 use aube_engine::world::World;
 use aube_engine::world::day_night::sky_at;
@@ -85,6 +86,10 @@ pub struct GameApp {
     /// Vrai quand l'écran de paramètres est ouvert par-dessus la pause.
     ingame_settings: bool,
     cursor_locked: bool,
+    /// Vrai quand le panneau de statistiques (F3) est affiché en jeu.
+    show_debug: bool,
+    frame_metrics: FrameMetrics,
+    last_frame_start: Option<Instant>,
 }
 
 impl GameApp {
@@ -115,6 +120,9 @@ impl GameApp {
             settings_message: None,
             ingame_settings: false,
             cursor_locked: false,
+            show_debug: false,
+            frame_metrics: FrameMetrics::new(),
+            last_frame_start: None,
         }
     }
 
@@ -161,6 +169,7 @@ impl GameApp {
         self.pending_delete = None;
         self.settings_message = None;
         self.ingame_settings = false;
+        self.reset_debug_state();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.clear_chunks();
         }
@@ -186,6 +195,7 @@ impl GameApp {
         self.pending_delete = None;
         self.settings_message = None;
         self.ingame_settings = false;
+        self.reset_debug_state();
         self.worlds = self.saves.list_worlds();
         self.set_cursor_locked(false);
         if let Some(renderer) = self.renderer.as_mut() {
@@ -195,6 +205,13 @@ impl GameApp {
             window.set_title(&self.config.window.title);
         }
         self.input.clear();
+    }
+
+    /// Masque le panneau F3 et efface les mesures de trame.
+    fn reset_debug_state(&mut self) {
+        self.show_debug = false;
+        self.frame_metrics = FrameMetrics::new();
+        self.last_frame_start = None;
     }
 
     /// Sauvegarde la partie en cours une seule fois à la sortie (fermeture de l'application)
@@ -309,6 +326,12 @@ impl GameApp {
             self.toggle_fullscreen();
             return;
         }
+        // F3 bascule le panneau de statistiques en jeu, chargement et pause compris.
+        // Il reste inactif dans les menus.
+        if code == KeyCode::F3 && self.screen == Screen::Playing && self.session.is_some() {
+            self.show_debug = !self.show_debug;
+            return;
+        }
         // Paramètres en jeu : Échap enregistre et revient au menu pause.
         if self.ingame_settings {
             if code == KeyCode::Escape {
@@ -354,7 +377,14 @@ impl GameApp {
     }
 
     fn render_frame(&mut self, window: &Arc<Window>, event_loop: &ActiveEventLoop) {
+        let frame_started = Instant::now();
         let dt = self.time.tick();
+        let frame_ms = self
+            .last_frame_start
+            .replace(frame_started)
+            .map_or(dt * 1000.0, |previous| {
+                frame_started.duration_since(previous).as_secs_f32() * 1000.0
+            });
         let aspect = {
             let renderer = self.renderer.as_ref().expect("renderer");
             let (width, height) = renderer.size();
@@ -363,12 +393,18 @@ impl GameApp {
 
         // --- 1. Simulation, interactions et streaming des chunks ---
         let mut unlock_cursor = false;
+        let mut simulation_ms = 0.0f32;
+        let mut phases = PhaseTimings::default();
         if let Some(session) = self.session.as_mut() {
+            let simulation_started = Instant::now();
             tick_timers(session, dt, &self.saves);
 
             if session.loading {
                 // Chargement initial progressif : quelques chunks et maillages par trame.
-                loading_step(session, self.renderer.as_mut().expect("renderer"));
+                let step = loading_step(session, self.renderer.as_mut().expect("renderer"));
+                phases.streaming_ms = step.streaming_ms;
+                phases.meshing_ms += step.meshing_ms;
+                phases.upload_ms += step.upload_ms;
                 let anchor = session.player.eye_anchor();
                 let pose = session.camera.update(0.0, anchor, &session.world);
                 session.last_pose = Some(pose);
@@ -380,19 +416,25 @@ impl GameApp {
                     self.config.controls.mouse_sensitivity,
                     self.cursor_locked,
                 );
+                phases.streaming_ms = step.streaming_ms;
                 let renderer = self.renderer.as_mut().expect("renderer");
                 for pos in step.unloaded {
                     renderer.remove_chunk(pos);
                 }
                 if step.upload_meshes {
-                    upload_dirty_meshes_limited(
+                    let timings = upload_dirty_meshes_limited(
                         renderer,
                         &mut session.world,
                         PLAY_MESHES_PER_FRAME,
                     );
+                    phases.meshing_ms += timings.meshing_ms;
+                    phases.upload_ms += timings.upload_ms;
                 }
                 unlock_cursor = step.unlock_cursor;
             }
+            let total_ms = simulation_started.elapsed().as_secs_f32() * 1000.0;
+            simulation_ms =
+                (total_ms - phases.streaming_ms - phases.meshing_ms - phases.upload_ms).max(0.0);
             // À la mort (ou en chargeant une partie morte), on libère la souris pour l'écran de mort.
             if self.cursor_locked && session.player.is_dead() {
                 unlock_cursor = true;
@@ -482,6 +524,13 @@ impl GameApp {
         let locked = self.cursor_locked;
         let fps = self.time.fps();
         let atlas_ui = self.atlas_ui.unwrap_or(egui::TextureId::Managed(0));
+        let render_stats = self
+            .renderer
+            .as_ref()
+            .map(Renderer::last_stats)
+            .unwrap_or_default();
+        let frame_metrics = self.frame_metrics;
+        let show_debug = self.show_debug;
         let mut session_opt = self.session.take();
         let mut menu_action = ui::MenuAction::default();
         let mut worlds_action = ui::WorldsAction::default();
@@ -570,6 +619,45 @@ impl GameApp {
                                 &mut session.player.inventory,
                                 session.near_workbench,
                             );
+                        }
+                        if show_debug {
+                            let streaming_stats = session.streaming.stats();
+                            let world_stats = session.world.stream_stats();
+                            let chunk = ChunkPos::from_world(fx, fy, fz).0;
+                            let debug = ui::DebugInfo {
+                                fps: frame_metrics.fps(),
+                                frame_ms: frame_metrics.frame_ms(),
+                                average_frame_ms: frame_metrics.average_ms(),
+                                max_frame_ms: frame_metrics.max_ms(),
+                                visible_chunks: render_stats.visible_chunks,
+                                meshed_chunks: render_stats.meshed_chunks,
+                                loaded_chunks: session.world.loaded_chunk_count(),
+                                pending_meshes: session.world.pending_mesh_count(),
+                                stream_queued: world_stats.queued,
+                                stream_in_flight: world_stats.in_flight,
+                                workers: streaming_stats.workers,
+                                chunks_generated: streaming_stats.generated,
+                                average_generation_ms: streaming_stats.average_generation_nanos
+                                    as f32
+                                    / 1_000_000.0,
+                                opaque_triangles: render_stats.opaque_triangles,
+                                water_triangles: render_stats.water_triangles,
+                                total_triangles: render_stats.total_triangles,
+                                scene_draw_calls: render_stats.scene_draw_calls,
+                                entity_draw_calls: render_stats.entity_draw_calls,
+                                water_draw_calls: render_stats.water_draw_calls,
+                                ui_draw_calls: render_stats.ui_draw_calls,
+                                simulation_ms: frame_metrics.simulation_ms(),
+                                streaming_ms: frame_metrics.streaming_ms(),
+                                meshing_ms: frame_metrics.meshing_ms(),
+                                upload_ms: frame_metrics.upload_ms(),
+                                position: [fx, fy, fz],
+                                chunk: [chunk.x, chunk.y, chunk.z],
+                                biome: biome.display_name(),
+                                seed: session.world.seed(),
+                                generator_version: session.world.generator_version(),
+                            };
+                            ui::debug_overlay(ctx, &debug);
                         }
                     }
                 }
@@ -702,6 +790,13 @@ impl GameApp {
                 log::error!("erreur de rendu : {err}");
             }
         }
+        self.frame_metrics.record(
+            frame_ms,
+            simulation_ms,
+            phases.streaming_ms,
+            phases.meshing_ms,
+            phases.upload_ms,
+        );
         self.input.end_frame();
     }
 }
@@ -890,9 +985,17 @@ fn menu_camera(world: Option<&World>, elapsed: f32) -> (Vec3, Vec3) {
     (eye, spawn + Vec3::new(0.0, 1.5, 0.0))
 }
 
+/// Durées mesurées pour le streaming, le maillage CPU et l'envoi GPU d'une trame (ms).
+#[derive(Debug, Clone, Copy, Default)]
+struct PhaseTimings {
+    streaming_ms: f32,
+    meshing_ms: f32,
+    upload_ms: f32,
+}
+
 /// Envoie au renderer tous les maillages de chunks marqués comme modifiés.
-fn upload_dirty_meshes(renderer: &mut Renderer, world: &mut World) -> usize {
-    upload_dirty_meshes_limited(renderer, world, usize::MAX)
+fn upload_dirty_meshes(renderer: &mut Renderer, world: &mut World) {
+    upload_dirty_meshes_limited(renderer, world, usize::MAX);
 }
 
 /// Envoie au renderer au plus `max_chunks` maillages de chunks marqués comme modifiés.
@@ -901,29 +1004,36 @@ fn upload_dirty_meshes_limited(
     renderer: &mut Renderer,
     world: &mut World,
     max_chunks: usize,
-) -> usize {
+) -> PhaseTimings {
     let dirty = world.take_dirty_meshes_limited(max_chunks);
-    let count = dirty.len();
+    let mut timings = PhaseTimings::default();
     for pos in dirty {
         if let Some(chunk) = world.chunk(pos) {
+            let started = Instant::now();
             let meshes =
                 mesh_chunk_layers(chunk, pos.origin(), &|x, y, z| world.get_block(x, y, z));
+            timings.meshing_ms += started.elapsed().as_secs_f32() * 1000.0;
+            let started = Instant::now();
             renderer.upload_chunk(pos, &meshes.opaque, &meshes.water);
+            timings.upload_ms += started.elapsed().as_secs_f32() * 1000.0;
         }
     }
-    count
+    timings
 }
 
 /// Avance d'un pas le chargement initial : quelques chunks demandés/générés et quelques
 /// maillages envoyés au GPU par trame. Quand la file est vide, aucune requête n'est en vol et
 /// tous les maillages sont envoyés, vérifie la position du joueur et termine le chargement.
-fn loading_step(session: &mut Session, renderer: &mut Renderer) {
+fn loading_step(session: &mut Session, renderer: &mut Renderer) -> PhaseTimings {
     let streamed = advance_loading(session);
     for pos in streamed.unloaded {
         renderer.remove_chunk(pos);
     }
-    upload_dirty_meshes_limited(renderer, &mut session.world, LOAD_MESHES_PER_FRAME);
+    let mut timings =
+        upload_dirty_meshes_limited(renderer, &mut session.world, LOAD_MESHES_PER_FRAME);
+    timings.streaming_ms = session.streaming.last_update_ms();
     finish_loading_if_ready(session);
+    timings
 }
 
 /// Contour blanc fin autour d'un bloc visé (12 arêtes en volume).
@@ -1063,6 +1173,62 @@ mod tests {
             "message : {:?}",
             app.settings_message
         );
+    }
+
+    #[test]
+    fn f3_toggles_the_debug_panel_only_during_a_game() {
+        let temp = TempDir::new("f3");
+        let mut app = GameApp::new(StartupOptions {
+            config_path: temp.0.join("aube_config.toml"),
+            saves_dir: temp.0.join("saves"),
+            auto_world: None,
+            auto_seed: None,
+        });
+        assert!(!app.show_debug);
+        // Inactif dans les menus.
+        app.handle_key(KeyCode::F3);
+        assert!(
+            !app.show_debug,
+            "F3 ne doit rien faire dans le menu principal"
+        );
+        app.open_worlds();
+        app.handle_key(KeyCode::F3);
+        assert!(
+            !app.show_debug,
+            "F3 ne doit rien faire dans la liste des mondes"
+        );
+        app.open_settings();
+        app.handle_key(KeyCode::F3);
+        assert!(!app.show_debug, "F3 ne doit rien faire dans les paramètres");
+
+        // Actif pendant le chargement initial.
+        app.start_new_game("Debug".to_string(), 42);
+        assert_eq!(app.screen, Screen::Playing);
+        assert!(
+            app.session.as_ref().is_some_and(|session| session.loading),
+            "la nouvelle partie doit commencer par le chargement"
+        );
+        app.handle_key(KeyCode::F3);
+        assert!(
+            app.show_debug,
+            "F3 doit activer le panneau pendant le chargement"
+        );
+
+        // Actif aussi en pause.
+        if let Some(session) = app.session.as_mut() {
+            session.loading = false;
+            session.paused = true;
+        }
+        app.handle_key(KeyCode::F3);
+        assert!(!app.show_debug, "F3 doit désactiver le panneau en pause");
+        app.handle_key(KeyCode::F3);
+        assert!(app.show_debug, "F3 doit fonctionner en pause");
+
+        // Le retour au menu masque le panneau et F3 redevient inactif.
+        app.return_to_menu();
+        assert!(!app.show_debug);
+        app.handle_key(KeyCode::F3);
+        assert!(!app.show_debug);
     }
 
     #[test]

@@ -477,6 +477,11 @@ impl World {
         !self.dirty_meshes.is_empty()
     }
 
+    /// Nombre de chunks en attente de reconstruction de maillage.
+    pub fn pending_mesh_count(&self) -> usize {
+        self.dirty_meshes.len()
+    }
+
     /// Vrai si au moins un chunk de la colonne (`x`, `z`) est chargé.
     pub fn is_chunk_column_loaded(&self, x: i32, z: i32) -> bool {
         (0..WORLD_HEIGHT_CHUNKS).any(|cy| self.chunks.contains_key(&ChunkPos::new(x, cy, z)))

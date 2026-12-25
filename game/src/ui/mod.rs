@@ -104,6 +104,110 @@ pub struct HudInfo<'a> {
     pub period: &'a str,
 }
 
+/// Informations du panneau de statistiques (F3).
+#[derive(Debug, Clone, Copy)]
+pub struct DebugInfo<'a> {
+    pub fps: f32,
+    pub frame_ms: f32,
+    pub average_frame_ms: f32,
+    pub max_frame_ms: f32,
+    pub visible_chunks: usize,
+    pub meshed_chunks: usize,
+    pub loaded_chunks: usize,
+    pub pending_meshes: usize,
+    pub stream_queued: usize,
+    pub stream_in_flight: usize,
+    pub workers: usize,
+    pub chunks_generated: u64,
+    pub average_generation_ms: f32,
+    pub opaque_triangles: u64,
+    pub water_triangles: u64,
+    pub total_triangles: u64,
+    pub scene_draw_calls: u32,
+    pub entity_draw_calls: u32,
+    pub water_draw_calls: u32,
+    pub ui_draw_calls: u32,
+    pub simulation_ms: f32,
+    pub streaming_ms: f32,
+    pub meshing_ms: f32,
+    pub upload_ms: f32,
+    pub position: [i32; 3],
+    pub chunk: [i32; 3],
+    pub biome: &'a str,
+    pub seed: u64,
+    pub generator_version: u32,
+}
+
+impl DebugInfo<'_> {
+    /// Total des appels de dessin de la trame.
+    pub fn total_draw_calls(&self) -> u32 {
+        self.scene_draw_calls + self.entity_draw_calls + self.water_draw_calls + self.ui_draw_calls
+    }
+
+    /// Lignes du panneau F3 : une ligne par famille de statistiques.
+    pub fn format_lines(&self) -> [String; 5] {
+        let fps = finite(self.fps);
+        let frame_ms = finite(self.frame_ms);
+        let average_ms = finite(self.average_frame_ms);
+        let max_ms = finite(self.max_frame_ms);
+        let average_generation_ms = finite(self.average_generation_ms);
+        let simulation_ms = finite(self.simulation_ms);
+        let streaming_ms = finite(self.streaming_ms);
+        let meshing_ms = finite(self.meshing_ms);
+        let upload_ms = finite(self.upload_ms);
+        [
+            format!(
+                "FPS {fps:.0} · trame {frame_ms:.1} ms · moy {average_ms:.1} ms · max {max_ms:.1} ms"
+            ),
+            format!(
+                "Chunks {} visibles · {} maillés · {} chargés · {} à mailler · file {} · vol {} · workers {} · générés {} · moy gén. {average_generation_ms:.2} ms",
+                self.visible_chunks,
+                self.meshed_chunks,
+                self.loaded_chunks,
+                self.pending_meshes,
+                self.stream_queued,
+                self.stream_in_flight,
+                self.workers,
+                self.chunks_generated,
+            ),
+            format!(
+                "Triangles {} (opaque {} · eau {}) · appels {} (scène {} · entités {} · eau {} · interface {})",
+                self.total_triangles,
+                self.opaque_triangles,
+                self.water_triangles,
+                self.total_draw_calls(),
+                self.scene_draw_calls,
+                self.entity_draw_calls,
+                self.water_draw_calls,
+                self.ui_draw_calls,
+            ),
+            format!(
+                "Temps sim {simulation_ms:.2} ms · stream {streaming_ms:.2} ms · maillage {meshing_ms:.2} ms · envoi GPU {upload_ms:.2} ms"
+            ),
+            format!(
+                "Position X {} Y {} Z {} · chunk ({}, {}, {}) · biome {} · graine {} · générateur v{}",
+                self.position[0],
+                self.position[1],
+                self.position[2],
+                self.chunk[0],
+                self.chunk[1],
+                self.chunk[2],
+                self.biome,
+                self.seed,
+                self.generator_version,
+            ),
+        ]
+    }
+}
+
+fn finite(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// Coordonnées UV d'une tuile dans l'atlas (8 × 8 tuiles de 16 px).
 pub fn atlas_tile_uv(tile_index: u8) -> Rect {
     let cols = tile::ATLAS_COLS.max(1);
@@ -1784,6 +1888,34 @@ pub fn pause_menu(
     action
 }
 
+/// Panneau compact de statistiques (F3), en police monospace au-dessus de la barre rapide.
+pub fn debug_overlay(ctx: &egui::Context, info: &DebugInfo<'_>) {
+    egui::Area::new(egui::Id::unique("aube_debug"))
+        .anchor(Align2::LEFT_BOTTOM, [12.0, -90.0])
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(8, 11, 18, 220))
+                .inner_margin(Margin::symmetric(10, 7))
+                .corner_radius(CornerRadius::same(8))
+                .stroke(Stroke::new(
+                    1.0,
+                    Color32::from_rgba_unmultiplied(236, 190, 104, 110),
+                ))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for line in info.format_lines() {
+                        ui.label(
+                            RichText::new(line)
+                                .font(FontId::monospace(11.0))
+                                .color(Color32::from_rgb(214, 222, 234)),
+                        );
+                    }
+                });
+        });
+}
+
 /// Message affiché pendant le chargement initial progressif des chunks.
 pub fn loading_notice(ctx: &egui::Context) {
     egui::Area::new(egui::Id::unique("aube_loading"))
@@ -1897,10 +2029,48 @@ mod tests {
     use crate::inventory::Inventory;
     use glam::Vec3;
 
-    fn raw_input() -> egui::RawInput {
+    fn raw_input_with_size(size: Vec2) -> egui::RawInput {
         egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             ..Default::default()
+        }
+    }
+
+    fn raw_input() -> egui::RawInput {
+        raw_input_with_size(vec2(1280.0, 720.0))
+    }
+
+    fn sample_debug_info() -> DebugInfo<'static> {
+        DebugInfo {
+            fps: 60.0,
+            frame_ms: 16.7,
+            average_frame_ms: 16.8,
+            max_frame_ms: 22.5,
+            visible_chunks: 128,
+            meshed_chunks: 140,
+            loaded_chunks: 512,
+            pending_meshes: 12,
+            stream_queued: 8,
+            stream_in_flight: 4,
+            workers: 4,
+            chunks_generated: 900,
+            average_generation_ms: 0.42,
+            opaque_triangles: 11000,
+            water_triangles: 1345,
+            total_triangles: 12345,
+            scene_draw_calls: 37,
+            entity_draw_calls: 1,
+            water_draw_calls: 3,
+            ui_draw_calls: 1,
+            simulation_ms: 1.25,
+            streaming_ms: 0.4,
+            meshing_ms: 2.5,
+            upload_ms: 0.75,
+            position: [10, 40, -20],
+            chunk: [0, 2, -2],
+            biome: "Forêt",
+            seed: 42,
+            generator_version: 2,
         }
     }
 
@@ -1920,6 +2090,96 @@ mod tests {
             !output.shapes.is_empty(),
             "le message de chargement doit dessiner"
         );
+    }
+
+    #[test]
+    fn debug_info_formats_labels_and_clamps_invalid_values() {
+        let info = sample_debug_info();
+        let lines = info.format_lines();
+        let text = lines.join("\n");
+        assert_eq!(info.total_draw_calls(), 42);
+        for expected in [
+            "FPS 60",
+            "trame 16.7 ms",
+            "moy 16.8 ms",
+            "max 22.5 ms",
+            "128 visibles",
+            "140 maillés",
+            "512 chargés",
+            "12 à mailler",
+            "file 8",
+            "vol 4",
+            "workers 4",
+            "générés 900",
+            "0.42 ms",
+            "Triangles 12345",
+            "opaque 11000",
+            "eau 1345",
+            "appels 42",
+            "scène 37",
+            "entités 1",
+            "interface 1",
+            "Temps sim 1.25 ms",
+            "stream 0.40 ms",
+            "maillage 2.50 ms",
+            "envoi GPU 0.75 ms",
+            "Position X 10 Y 40 Z -20",
+            "chunk (0, 2, -2)",
+            "biome Forêt",
+            "graine 42",
+            "générateur v2",
+        ] {
+            assert!(
+                text.contains(expected),
+                "libellé absent : {expected}\n{text}"
+            );
+        }
+        assert!(!text.contains("NaN") && !text.contains("inf"));
+
+        // Des valeurs non finies ne doivent jamais produire NaN ou inf dans le panneau.
+        let weird = DebugInfo {
+            fps: f32::NAN,
+            frame_ms: f32::INFINITY,
+            average_frame_ms: f32::NEG_INFINITY,
+            max_frame_ms: -3.0,
+            average_generation_ms: f32::NAN,
+            simulation_ms: f32::INFINITY,
+            streaming_ms: f32::NAN,
+            meshing_ms: f32::NEG_INFINITY,
+            upload_ms: f32::NAN,
+            ..info
+        };
+        let text = weird.format_lines().join("\n");
+        assert!(
+            !text.contains("NaN") && !text.to_lowercase().contains("inf"),
+            "valeur non finie affichée :\n{text}"
+        );
+    }
+
+    #[test]
+    fn debug_overlay_draws_at_1280_and_960() {
+        for size in [vec2(1280.0, 720.0), vec2(960.0, 540.0)] {
+            let ctx = egui::Context::default();
+            // Première passe : egui mesure la taille de l'Area avant de la peindre.
+            let mut sizing = ctx.run_pass(raw_input_with_size(size), |ctx| {
+                debug_overlay(ctx, &sample_debug_info());
+            });
+            sizing.textures_delta.clear();
+            let mut output = ctx.run_pass(raw_input_with_size(size), |ctx| {
+                debug_overlay(ctx, &sample_debug_info());
+            });
+            output.textures_delta.clear();
+            let text_shapes = output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(shape.shape, egui::Shape::Text(_)))
+                .count();
+            assert!(
+                text_shapes >= 5 && output.shapes.len() >= 6,
+                "panneau F3 incomplet en {size:?} : {text_shapes} textes, {} formes",
+                output.shapes.len()
+            );
+        }
     }
 
     #[test]
