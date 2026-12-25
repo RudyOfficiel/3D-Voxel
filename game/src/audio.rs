@@ -173,7 +173,7 @@ pub fn step_sound(block: Block) -> &'static str {
         | Block::GoldOre => "step_stone",
         Block::Log | Block::Planks | Block::CraftingTable | Block::Chest => "step_wood",
         Block::Leaves => "step_leaves",
-        Block::Water | Block::Air => "step_dirt",
+        _ => "step_dirt",
     }
 }
 

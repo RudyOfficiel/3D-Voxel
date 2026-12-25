@@ -3,6 +3,7 @@
 pub mod day_night;
 pub mod generator;
 pub mod stream;
+pub mod water;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -71,6 +72,10 @@ pub struct World {
     stream_epoch: u64,
     /// Nombre de reconstructions de la file de streaming (diagnostic et tests).
     stream_rebuilds: u64,
+    /// Cases dont l'écoulement de l'eau doit être recalculé, dans l'ordre d'arrivée.
+    water_queue: VecDeque<IVec3>,
+    /// Cases déjà présentes dans `water_queue` (évite les doublons).
+    water_queued: HashSet<IVec3>,
 }
 
 impl World {
@@ -94,7 +99,10 @@ impl World {
             chunks: HashMap::new(),
             modifications: HashMap::new(),
             dirty_meshes: HashSet::new(),
-            chunk_radius: chunk_radius.clamp(2, 16),
+            chunk_radius: chunk_radius.clamp(
+                crate::core::config::MIN_RENDER_DISTANCE as i32,
+                crate::core::config::MAX_RENDER_DISTANCE as i32,
+            ),
             modifications_by_chunk: HashMap::new(),
             empty_chunks: HashSet::new(),
             stream_queue: VecDeque::new(),
@@ -102,6 +110,8 @@ impl World {
             stream_in_flight: HashSet::new(),
             stream_epoch: 0,
             stream_rebuilds: 0,
+            water_queue: VecDeque::new(),
+            water_queued: HashSet::new(),
         }
     }
 
@@ -260,6 +270,8 @@ impl World {
         chunk.set(local[0], local[1], local[2], id);
         self.record_modification(IVec3::new(x, y, z), id);
         self.dirty_meshes.insert(pos);
+        // La case modifiée et ses six voisines peuvent changer l'écoulement de l'eau.
+        self.mark_water_dirty(IVec3::new(x, y, z));
 
         // Un bloc au bord du chunk change aussi l'éclairage/le culling du voisin.
         for axis in 0..3 {
@@ -521,9 +533,70 @@ impl World {
         self.dirty_meshes.extend(positions);
     }
 
+    /// Ajoute une case et ses six voisines à la file de simulation de l'eau.
+    fn mark_water_dirty(&mut self, pos: IVec3) {
+        let neighbors = [
+            pos,
+            pos + IVec3::new(1, 0, 0),
+            pos + IVec3::new(-1, 0, 0),
+            pos + IVec3::new(0, 1, 0),
+            pos + IVec3::new(0, -1, 0),
+            pos + IVec3::new(0, 0, 1),
+            pos + IVec3::new(0, 0, -1),
+        ];
+        for candidate in neighbors {
+            if (0..WORLD_HEIGHT).contains(&candidate.y) && self.water_queued.insert(candidate) {
+                self.water_queue.push_back(candidate);
+            }
+        }
+    }
+
+    /// Nombre de cases d'eau en attente de simulation.
+    pub fn pending_water_updates(&self) -> usize {
+        self.water_queue.len()
+    }
+
+    /// Fait avancer la physique de l'eau : examine au plus `budget` cases en attente et
+    /// renvoie le nombre de blocs modifiés (source, courant, chute ou air).
+    ///
+    /// Les cases des colonnes non chargées sont abandonnées : l'eau générée reste figée
+    /// tant que le joueur ne la perturbe pas.
+    pub fn tick_water(&mut self, budget: usize) -> usize {
+        let mut changed = 0usize;
+        let limit = budget.min(self.water_queue.len());
+        for _ in 0..limit {
+            let Some(pos) = self.water_queue.pop_front() else {
+                break;
+            };
+            self.water_queued.remove(&pos);
+            if !(0..WORLD_HEIGHT).contains(&pos.y) {
+                continue;
+            }
+            let (chunk_pos, _) = ChunkPos::from_world(pos.x, pos.y, pos.z);
+            if !self.is_chunk_column_loaded(chunk_pos.x, chunk_pos.z) {
+                continue;
+            }
+            let current = self.get_block(pos.x, pos.y, pos.z);
+            let desired = water::desired_block(
+                &|x, y, z| self.get_block(x, y, z),
+                pos.x,
+                pos.y,
+                pos.z,
+                current,
+            );
+            if desired != current && self.set_block(pos.x, pos.y, pos.z, desired) {
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// Change le rayon de chargement ; les chunks hors du nouveau rayon seront déchargés.
     pub fn set_chunk_radius(&mut self, chunk_radius: i32) {
-        self.chunk_radius = chunk_radius.clamp(2, 16);
+        self.chunk_radius = chunk_radius.clamp(
+            crate::core::config::MIN_RENDER_DISTANCE as i32,
+            crate::core::config::MAX_RENDER_DISTANCE as i32,
+        );
         // Le rayon a changé : la file sera reconstruite et les anciens résultats ignorés.
         self.stream_center = None;
         self.stream_queue.clear();
@@ -1007,5 +1080,98 @@ mod tests {
         // Un second résultat pour le même chunk vide est ignoré sans erreur.
         let empty_again = world.generator().generate_chunk(empty_pos);
         assert!(!world.accept_generated(empty_epoch, empty_pos, empty_again));
+    }
+
+    #[test]
+    fn render_distance_is_clamped_to_32_chunks() {
+        let mut world = World::new("test", 2026, 64);
+        assert_eq!(world.chunk_radius(), 32);
+        world.set_chunk_radius(99);
+        assert_eq!(world.chunk_radius(), 32);
+        world.set_chunk_radius(1);
+        assert_eq!(world.chunk_radius(), 2);
+    }
+
+    /// Bloc de pierre plat posé dans les airs autour du joueur, pour un écoulement déterministe.
+    fn water_platform(world: &mut World, y: i32) -> (i32, i32) {
+        let spawn = world.spawn_point();
+        let (cx, cz) = (spawn.x.floor() as i32, spawn.z.floor() as i32);
+        for x in (cx - 10)..=(cx + 14) {
+            for z in (cz - 3)..=(cz + 3) {
+                for clear in (y + 1)..=(y + 6) {
+                    let _ = world.set_block(x, clear, z, Block::Air.id());
+                }
+                let _ = world.set_block(x, y, z, Block::Stone.id());
+            }
+        }
+        // Les modifications de préparation ne doivent pas déclencher de flux.
+        while world.pending_water_updates() > 0 {
+            world.tick_water(usize::MAX);
+        }
+        (cx, cz)
+    }
+
+    #[test]
+    fn water_flows_from_a_source_and_stops_after_seven_blocks() {
+        let mut world = loaded_world(2);
+        let (cx, cz) = water_platform(&mut world, 52);
+        let y = 53;
+        assert!(world.set_block(cx, y, cz, Block::Water.id()));
+        let mut steps = 0;
+        while world.pending_water_updates() > 0 {
+            world.tick_water(usize::MAX);
+            steps += 1;
+            assert!(steps < 100, "l'écoulement ne converge pas");
+        }
+        assert_eq!(world.get_block(cx, y, cz), Block::Water.id());
+        for distance in 1..=7 {
+            assert_eq!(
+                world.get_block(cx + distance, y, cz),
+                Block::water_flow(distance as u8).unwrap().id(),
+                "distance {distance}"
+            );
+        }
+        assert_eq!(
+            world.get_block(cx + 8, y, cz),
+            Block::Air.id(),
+            "l'eau ne dépasse pas 7 blocs"
+        );
+        assert_eq!(world.get_block(cx, y + 1, cz), Block::Air.id());
+    }
+
+    #[test]
+    fn breaking_a_block_next_to_water_makes_it_pour_into_the_hole() {
+        let mut world = loaded_world(2);
+        let (cx, cz) = water_platform(&mut world, 52);
+        let y = 53;
+        // Source posée sur la plateforme, puis un trou deux cases plus loin.
+        assert!(world.set_block(cx, y, cz, Block::Water.id()));
+        let mut steps = 0;
+        while world.pending_water_updates() > 0 && steps < 100 {
+            world.tick_water(usize::MAX);
+            steps += 1;
+        }
+        assert_eq!(world.get_block(cx + 2, y, cz), Block::WaterFlow2.id());
+        // Le joueur creuse un trou dans le sol au niveau de l'eau : l'eau s'y engouffre.
+        assert!(world.set_block(cx + 2, 52, cz, Block::Air.id()));
+        steps = 0;
+        while world.pending_water_updates() > 0 {
+            world.tick_water(usize::MAX);
+            steps += 1;
+            assert!(steps < 100, "la chute ne converge pas");
+        }
+        assert!(
+            world.is_water(cx + 2, 52, cz),
+            "l'eau doit couler dans le trou : {:?}",
+            Block::from_id(world.get_block(cx + 2, 52, cz))
+        );
+        // Une fois le solide refermé, l'eau du trou disparaît.
+        assert!(world.set_block(cx + 2, 52, cz, Block::Stone.id()));
+        steps = 0;
+        while world.pending_water_updates() > 0 && steps < 100 {
+            world.tick_water(usize::MAX);
+            steps += 1;
+        }
+        assert_eq!(world.get_block(cx + 2, 52, cz), Block::Stone.id());
     }
 }

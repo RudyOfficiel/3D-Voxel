@@ -7,12 +7,14 @@ moteur : un jeu d'exploration, de survie et de construction en 3D, jouable à la
 Le projet est un prototype jeune mais réel : monde procédural par biomes (forêt, clairière, collines,
 montagnes, désert), plages, mer, rivières et lacs, eau transparente et nage, grottes 3D et minerais,
 structures (ruines, camps, villages) avec coffres et butin, génération asynchrone sur threads, chunks
-16×16×16, caméra troisième personne, personnage animé, minage et construction de blocs, inventaire,
-artisanat, créatures, élevage, survie (faim, énergie, nourriture), cycle jour/nuit, audio, interface
-refondue (menu animé, création de monde configurable, chargement animé, établi avec recettes des
-matériaux, statistiques), sauvegarde, HUD debug (F3).
+16×16×16, caméra à trois modes (troisième personne, première personne, caméra inversée avec F5),
+personnage et créatures animés, minage et construction de blocs, eau qui coule, expérience (XP) avec
+barre au HUD, inventaire, artisanat, créatures, élevage, survie (faim, énergie, nourriture), cycle
+jour/nuit, audio, interface refondue (menu animé, création de monde configurable, chargement animé,
+établi avec recettes des matériaux, statistiques), distance de rendu jusqu'à 32 chunks, sauvegarde, HUD
+debug (F3).
 
-> État : `v0.3.1` — « Refonte des interfaces » (correctif de la v0.3.0). Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
+> État : `v0.4.0` — « Expérience, caméra, animations et eau vivante ». Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite. Astralith est un jeu d'exploration, de survie et de construction, pas un jeu de rôle.
 
 ## Prérequis (Windows)
 
@@ -72,6 +74,7 @@ le terminal qui lance le jeu (cmd ou PowerShell). Un double-clic n'ouvre que la 
 | --- | --- |
 | Se déplacer | `Z Q S D` (AZERTY) ou `W A S D` (QWERTY) / flèches |
 | Regarder autour du personnage | Souris |
+| Changer de caméra : troisième personne, première personne, caméra inversée | `F5` |
 | Zoomer / dézoomer la caméra | Molette |
 | Courir | `Maj` |
 | Sauter | `Espace` (maintenir dans l'eau pour remonter) |
@@ -106,12 +109,15 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
 - **Biomes** : forêt, clairière, collines, montagnes et désert, avec plages, mer, rivières et lacs. Le
   climat (température, humidité, relief) mélange les biomes et leurs hauteurs par transitions douces. Le
   point de départ est toujours une clairière protégée, émergée et sans arbre.
-- **Eau et nage** : l'eau est un bloc transparent mais **statique** : casser un bloc voisin ne la fait pas
-  couler. Elle ne bloque pas les déplacements. Dans l'eau, la vitesse et la gravité baissent, la course est
-  désactivée et `Espace` fait remonter ; près d'une berge, `Espace` aide à sortir sur la terre ferme. La
-  nage consomme un peu d'énergie. Il n'y a ni noyade ni jauge d'oxygène en v0.3.1. Poser un bloc dans une
-  case d'eau remplace l'eau. Les créatures évitent l'eau ou flottent pour regagner la terre, et les objets
-  tombés au fond restent ramassables.
+- **Eau et nage** : l'eau **coule** depuis les sources avec une physique proche de Minecraft. Une source
+  se propage jusqu'à 7 blocs, avec des niveaux de courant de plus en plus bas, et tombe dans les trous
+  (blocs de chute). Casser un bloc voisin ouvre le passage à l'eau ; quand l'alimentation est coupée, les
+  écoulements refluent et disparaissent. La surface de l'eau ondule à l'écran. L'eau ne bloque pas les
+  déplacements. Dans l'eau, la vitesse et la gravité baissent, la course est désactivée et `Espace` fait
+  remonter ; près d'une berge, `Espace` aide à sortir sur la terre ferme. La nage consomme un peu
+  d'énergie. Il n'y a ni noyade ni jauge d'oxygène en v0.4.0. Poser un bloc solide dans une case d'eau
+  remplace l'eau ; les blocs d'écoulement ne sont pas posables. Les créatures évitent l'eau ou flottent
+  pour regagner la terre, et les objets tombés au fond restent ramassables.
 - **Grottes et minerais** : des galeries et des salles se creusent entre `y = 2` et la surface moins six
   blocs (toit renforcé sous l'eau et près des côtes). Quatre minerais apparaissent en filons de 3 à 8 blocs
   dans la pierre : charbon (`y 6..35`), fer (`y 4..30`), cuivre (`y 8..32`) et or (`y 2..14`, rare). Les
@@ -140,13 +146,32 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
 - **Cycle jour/nuit** : 15 minutes par jour par défaut (réglable dans `aube_config.toml`, section `[world]`).
   L'heure et la période s'affichent dans le HUD ; le ciel, les ambiances et les musiques suivent l'heure.
 
+## Expérience, caméra et animations
+
+- **Expérience (XP)** : miner un minerai rapporte de l'XP (charbon 2, cuivre 3, fer 5, or 8) et tuer une
+  créature aussi (Sylvain 2, Roncier 6). La carte de vitalité du HUD affiche une barre
+  « EXPÉRIENCE · Niv. N » : il faut 30 XP pour le niveau 2, puis 55, 80, 105, etc. (formule
+  `30 + 25 × (niveau − 1)`). L'XP est sauvegardée et conservée à la mort ; elle n'a pas encore d'effet
+  sur les statistiques et servira aux futures versions. Astralith n'est pas un RPG : pas de points de
+  compétence, pas d'armes ni d'armures.
+- **Caméra (F5)** : F5 cycle entre la troisième personne, la première personne (le modèle du joueur est
+  masqué) et la caméra inversée, placée devant le joueur et tournée vers lui. La visée et les
+  déplacements restent ceux du joueur dans les trois modes ; un toast annonce le mode choisi. F5 n'agit
+  qu'en jeu, pas quand un panneau est ouvert.
+- **Animations** : le joueur respire, tourne la tête, balance les bras et les jambes en marchant ou en
+  courant, nage, saute, plie les jambes à l'atterrissage, se blesse et frappe. Le Sylvain broute, remue
+  la queue et les oreilles, marche, galope et réagit aux coups. Le Roncier respire, balaie les environs,
+  ouvre la mâchoire, hérisse ses épines, s'élance pour attaquer et réagit aux coups.
+
 ## Paramètres et mondes
 
 - **Création de monde** : nom, graine, heure de départ, durée du jour et distance de rendu ; la graine
   peut être tirée au hasard et un aperçu animé montre le monde avant sa création.
-- **Paramètres** (depuis le menu principal ou le menu pause) : distance de rendu (2 à 16 chunks), VSync,
-  champ de vision, volumes général/musique/effets/ambiances avec coupure, sensibilité de la souris. Les
-  réglages s'appliquent en direct et sont enregistrés dans `aube_config.toml` en quittant l'écran ou le jeu.
+- **Paramètres** (depuis le menu principal ou le menu pause) : distance de rendu (2 à 32 chunks), VSync,
+  champ de vision, volumes général/musique/effets/ambiances avec coupure, sensibilité de la souris. À
+  partir de 17 chunks, l'avertissement « Nécessite un ordinateur costaud » s'affiche sous le curseur.
+  Les réglages s'appliquent en direct et sont enregistrés dans `aube_config.toml` en quittant l'écran ou
+  le jeu.
 - **Mondes** (menu principal) : liste des sauvegardes avec une vignette procédurale (ciel selon l'heure,
   collines et sapins issus de la graine), la graine, le nombre de blocs modifiés et l'heure du monde.
   « Jouer » charge le monde ; « Supprimer » demande une confirmation avant d'effacer le dossier.
@@ -164,15 +189,16 @@ aube-engine/
 │       ├── audio/     moteur audio (rodio, WAV, volumes, fondus, boucles)
 │       ├── core/      erreurs, temps, entrées, configuration, aléatoire, statistiques de trame
 │       ├── renderer/  wgpu, pipelines jour/nuit et eau, atlas, maillages, egui
-│       ├── voxel/     blocs (eau, minerais, grès, coffre), chunks 16³, maillage opaque et eau
-│       ├── world/     génération versionnée (legacy, climat, grottes, structures), streaming, jour/nuit
-│       ├── camera/    caméra troisième personne (orbite, zoom, collisions)
+│       ├── voxel/     blocs (eau et courants, minerais, grès, coffre), chunks 16³, maillage opaque et eau
+│       ├── world/     génération versionnée (legacy, climat, grottes, structures), streaming, eau qui coule, jour/nuit
+│       ├── camera/    caméra à trois modes (troisième personne, première personne, caméra inversée)
 │       ├── physics/   collisions AABB voxel, gravité, raycast DDA
 │       └── save/      sauvegarde atomique, CRC32, copie de secours, suppression sûre
 ├── game/            Astralith (binaire `astralith`)
 │   └── src/
 │       ├── audio.rs     sons du jeu, événements, ambiances et musiques jour/nuit
 │       ├── survival.rs  faim, énergie, famine, récolte de baies, nage
+│       ├── progression.rs  expérience (XP), niveaux déduits, barre d'expérience
 │       ├── player/      contrôleur, nage, modèle voxel animé, sauvegarde
 │       ├── inventory/   objets (dont nourriture, minerais bruts, coffre), piles, inventaire
 │       ├── crafting/    recettes et fabrication
@@ -182,7 +208,7 @@ aube-engine/
 │       └── ui/          thème, menu, création de monde, chargement, HUD, établi, coffre et autres écrans (egui)
 ├── assets/          sons et musiques WAV générés (tools/generate_audio.py), autres ressources
 ├── tools/           generate_audio.py (synthèse procédurale des sons et musiques)
-├── docs/            VISION.md, ARCHITECTURE.md, ROADMAP.md, PLAN_V0.3.md
+├── docs/            VISION.md, ARCHITECTURE.md, ROADMAP.md, PLAN_V0.3.md, PLAN_V0.4.md
 └── screenshots/     captures d'écran (non versionnées)
 ```
 
@@ -194,15 +220,20 @@ cargo test --workspace --features aube-engine/noop --locked
 cargo test -p aube-engine --features noop --locked
 ```
 
-Les tests couvrent la logique indépendante du GPU : chunks et maillage (opaque et eau), génération v2
-(climat, biomes, spawn protégé, eau, grottes, minerais, structures et frontières), générateur v1 figé,
-streaming asynchrone (déterminisme, epochs, threads), physique et nage, raycast, caméra, inventaire,
-artisanat, coffres et butin, audio (volumes, fondus, clips WAV), cycle jour/nuit et ciel, survie, nourriture,
-élevage et tonte des Sylvains, apparition nocturne des Ronciers, paramètres, suppression des mondes,
-sauvegarde et compatibilité des parties v0.1.x et v0.2.0, interface (thème, menu, création de monde,
-chargement, établi, coffre, mort), progression du chargement et fabrication par lot, statistiques de rendu
-`RenderStats`, `FrameMetrics` et formatage du HUD F3. Le test `noop` valide en plus les shaders WGSL, les pipelines (y
-compris l'eau) et les groupes de liaisons via le backend sans GPU de wgpu.
+Les tests couvrent la logique indépendante du GPU : chunks et maillage (opaque et eau, surface
+abaissée selon le niveau d'écoulement), génération v2 (climat, biomes, spawn protégé, eau, grottes,
+minerais, structures et frontières), générateur v1 figé, streaming asynchrone (déterminisme, epochs,
+threads), physique et nage, raycast, caméra et ses trois modes (F5, anti-collision de la caméra
+inversée), eau qui coule (propagation sur 7 blocs, chute, reflux, file de mises à jour du monde),
+expérience (courbe, plafond, XP des minerais, sauvegarde additive, gain en minant et en tuant),
+animations procédurales du joueur, du Sylvain et du Roncier, inventaire, artisanat, coffres et butin,
+audio (volumes, fondus, clips WAV), cycle jour/nuit et ciel, survie, nourriture, élevage et tonte des
+Sylvains, apparition nocturne des Ronciers, paramètres (distance 2 à 32, avertissement), suppression
+des mondes, sauvegarde et compatibilité des parties v0.1.x à v0.3.x, interface (thème, menu, création
+de monde, chargement, établi, coffre, mort, barre d'expérience), progression du chargement et
+fabrication par lot, statistiques de rendu `RenderStats`, `FrameMetrics` et formatage du HUD F3. Le test
+`noop` valide en plus les shaders WGSL, les pipelines (y compris l'eau) et les groupes de liaisons via le
+backend sans GPU de wgpu.
 
 ### Vérifications réellement effectuées
 
@@ -211,11 +242,11 @@ Dernière exécution dans l'environnement de développement (conteneur Linux) :
 | Commande | Résultat |
 | --- | --- |
 | `cargo fmt --all -- --check` | OK |
-| `cargo test --workspace --features aube-engine/noop --locked` | 148 tests moteur + 2 tests noop + 144 tests jeu : **294 réussis, 0 échec** |
-| `cargo check --workspace --locked` (Linux) et cibles Windows gnu / msvc | OK |
-| `cargo clippy --workspace --all-targets --features aube-engine/noop --locked` | 0 erreur ; 7/9 avertissements moteur et 8/9 jeu selon les cibles (jeu en baisse depuis 11/12) |
-| `cargo build --release -p aube-game --locked` | binaire `target/release/astralith` produit (Linux, 25 212 752 octets) |
-| `./target/release/astralith --version` | `astralith 0.3.1` |
+| `cargo test --workspace --features aube-engine/noop --locked` | 161 tests moteur + 2 tests noop + 156 tests jeu : **319 réussis, 0 échec** |
+| `cargo check --workspace --locked` (Linux) | OK |
+| `cargo clippy --workspace --all-targets --features aube-engine/noop --locked` | 0 erreur ; 7/9 avertissements moteur et 8/9 jeu selon les cibles |
+| `cargo build --release -p aube-game --locked` | binaire `target/release/astralith` produit (Linux, 25 245 384 octets) |
+| `./target/release/astralith --version` | `astralith 0.4.0` |
 
 ### Mesures de la génération asynchrone (étape E)
 
@@ -233,6 +264,10 @@ streaming et les temps de trame.
 
 ### Contrôle headless
 
+Les vérifications ci-dessous datent de la v0.3.1. Les nouveautés de la v0.4 (barre d'expérience, modes de
+caméra F5, animations, eau qui coule et son rendu ondulé) sont couvertes par les tests unitaires et les
+validations de shaders, mais n'ont pas été regardées à l'écran dans cet environnement.
+
 **Vérifié sous Xvfb avec rendu logiciel (Mesa lavapipe, Vulkan)** : lancement de l'exécutable release,
 menu principal, création de monde, écran de chargement, écran des mondes (vignettes, défilement,
 confirmation de suppression), paramètres et statistiques en 1280×720 et 960×540 ; chargement d'un monde
@@ -249,17 +284,17 @@ par les tests unitaires).
 ## Données locales
 
 - `aube_config.toml` : configuration complète, écrite au premier lancement puis relue à chaque démarrage.
-  Sections `[window]` (titre, taille), `[graphics]` (VSync, distance de rendu, champ de vision), `[audio]`
-  (volumes et coupures), `[world]` (durée du jour, heure de départ) et `[controls]` (sensibilité souris).
-  Les sections absentes des anciens fichiers v0.1 prennent les valeurs par défaut. Format inchangé en
-  v0.3.1.
+  Sections `[window]` (titre, taille), `[graphics]` (VSync, distance de rendu 2 à 32, champ de vision),
+  `[audio]` (volumes et coupures), `[world]` (durée du jour, heure de départ) et `[controls]` (sensibilité
+  souris). Les sections absentes des anciens fichiers v0.1 prennent les valeurs par défaut. Format
+  inchangé en v0.4.0 ; une distance enregistrée au-delà de 32 est ramenée à 32.
 - `saves\<monde>\` : `world.json` (métadonnées, empreinte CRC, heure du monde `time_of_day` optionnelle et
   `generator_version` optionnelle, 1 par défaut pour les anciens mondes), `blocks.bin` (blocs modifiés,
-  identifiants `u16` 0 à 16), `player.json` (position, inventaire, santé, faim, énergie, créatures et
-  coffres). Les écritures sont atomiques et une copie `.bak` est conservée. Les sauvegardes v0.1.x et
-  v0.2.0 restent lisibles : les champs ajoutés prennent des valeurs par défaut (faim et énergie pleines,
-  heure de départ par défaut, Sylvains adultes avec leur laine, coffres vides) et les anciens mondes
-  conservent leur terrain d'origine.
+  identifiants `u16` 0 à 24, dont les courants d'eau 17 à 24), `player.json` (position, inventaire,
+  santé, faim, énergie, expérience, créatures et coffres). Les écritures sont atomiques et une copie
+  `.bak` est conservée. Les sauvegardes v0.1.x à v0.3.x restent lisibles : les champs ajoutés prennent
+  des valeurs par défaut (faim et énergie pleines, heure de départ par défaut, Sylvains adultes avec
+  leur laine, coffres vides, expérience à 0) et les anciens mondes conservent leur terrain d'origine.
 - La suppression d'un monde depuis le menu des mondes refuse les noms dangereux, les liens symboliques et
   les dossiers qui ne contiennent pas de `world.json`.
 
@@ -269,3 +304,4 @@ par les tests unitaires).
 - [Architecture technique](docs/ARCHITECTURE.md)
 - [Feuille de route](docs/ROADMAP.md)
 - [Plan détaillé de la v0.3.0](docs/PLAN_V0.3.md)
+- [Plan détaillé de la v0.4.0](docs/PLAN_V0.4.md)

@@ -49,14 +49,13 @@ jobs:
           body: |
             Version Windows 64 bits d'Astralith (${{ github.ref_name }}).
 
-            ## Nouveautés de la v0.3.1 — Refonte des interfaces (correctif)
-            - Thème global sombre aux accents violet et or, icônes vectorielles et transitions animées.
-            - Menu principal avec décor 3D, logo animé et boutons en pierre.
-            - Création de monde configurable : nom, graine (ou tirage aléatoire), heure de départ, durée du jour, distance de rendu et aperçu animé.
-            - Écran de chargement animé avec progression réelle du streaming et du maillage.
-            - Établi repensé : recettes par catégorie, recettes des matériaux consultables, origines des ressources et fabrication par lot (`Fabriquer` / `Max`).
-            - Statistiques, options, mondes, coffre, pause et mort harmonisés ; le HUD s'efface quand un panneau est ouvert.
-            - Correctifs : progression de chargement terminée et comptage des fabrications par lot.
+            ## Nouveautés de la v0.4.0 — Expérience, caméra, animations et eau vivante
+            - Expérience (XP) gagnée en minant des minerais et en tuant des créatures, avec une barre d'expérience et des niveaux au HUD.
+            - Distance de rendu jusqu'à 32 chunks, avec l'avertissement « Nécessite un ordinateur costaud » pour les grandes distances.
+            - Touche F5 : troisième personne, première personne et caméra inversée qui regarde le joueur.
+            - Animations enrichies du joueur, du Sylvain et du Roncier.
+            - Eau qui coule : propagation depuis les sources, chutes, sept niveaux de courant, reflux et surface ondulée.
+            - Astralith reste un jeu d'exploration et de construction : pas de RPG, ni armes, ni armures, ni compétences, ni donjons.
             - Les sauvegardes des versions précédentes restent lisibles.
 
             ## Téléchargement
@@ -76,6 +75,6 @@ jobs:
             - Maj : courir ; Espace : sauter
             - Clic gauche : casser un bloc ou attaquer (maintenir pour miner)
             - Clic droit : poser, manger, nourrir un Sylvain (baies) ou le tondre ; touches 1 à 9 : barre rapide
-            - E : inventaire et artisanat ; Échap : pause ; F11 : plein écran ; F3 : statistiques de debug
+            - E : inventaire et artisanat ; F5 : changer de caméra ; Échap : pause ; F11 : plein écran ; F3 : statistiques de debug
           files: target/release/astralith.exe
           fail_on_unmatched_files: true

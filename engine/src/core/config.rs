@@ -10,6 +10,19 @@ use crate::world::day_night::{DEFAULT_DAY_LENGTH, DEFAULT_START_HOUR, WorldClock
 
 /// Nom du fichier de configuration par défaut (dossier courant).
 pub const CONFIG_FILE_NAME: &str = "aube_config.toml";
+/// Distance de rendu minimale, en chunks.
+pub const MIN_RENDER_DISTANCE: u32 = 2;
+/// Distance de rendu maximale, en chunks (v0.4.0).
+pub const MAX_RENDER_DISTANCE: u32 = 32;
+/// À partir de cette distance, un avertissement de performance s'affiche.
+pub const RENDER_DISTANCE_WARNING_FROM: u32 = 17;
+/// Texte de l'avertissement affiché pour une grande distance de rendu.
+pub const RENDER_DISTANCE_WARNING: &str = "Nécessite un ordinateur costaud";
+
+/// Avertissement à afficher pour une distance de rendu, s'il y a lieu.
+pub fn render_distance_warning(distance: u32) -> Option<&'static str> {
+    (distance >= RENDER_DISTANCE_WARNING_FROM).then_some(RENDER_DISTANCE_WARNING)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -34,7 +47,7 @@ impl Default for WindowConfig {
 pub struct GraphicsConfig {
     /// Synchronisation verticale (Fifo). Désactivée : pas de limite de trame.
     pub vsync: bool,
-    /// Rayon de chargement des chunks (en chunks), borné à 2..=16.
+    /// Rayon de chargement des chunks (en chunks), borné à 2..=32.
     pub render_distance: u32,
     /// Champ de vision vertical en degrés.
     pub fov_degrees: f32,
@@ -183,7 +196,10 @@ impl GameConfig {
         if self.window.title.trim().is_empty() {
             self.window.title = WindowConfig::default().title;
         }
-        self.graphics.render_distance = self.graphics.render_distance.clamp(2, 16);
+        self.graphics.render_distance = self
+            .graphics
+            .render_distance
+            .clamp(MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE);
         self.graphics.fov_degrees = self.graphics.fov_degrees.clamp(40.0, 110.0);
         let audio_default = AudioConfig::default();
         self.audio.master = sanitize_volume(self.audio.master, audio_default.master);
@@ -229,9 +245,29 @@ mod tests {
         config.controls.mouse_sensitivity = 10.0;
         config.sanitize();
         assert_eq!(config.window.width, 640);
-        assert_eq!(config.graphics.render_distance, 16);
+        assert_eq!(config.graphics.render_distance, 32);
         assert_eq!(config.graphics.fov_degrees, 110.0);
         assert_eq!(config.controls.mouse_sensitivity, 0.02);
+    }
+
+    #[test]
+    fn render_distance_accepts_up_to_32_chunks_with_a_warning() {
+        let mut config = GameConfig::default();
+        config.graphics.render_distance = 32;
+        config.sanitize();
+        assert_eq!(config.graphics.render_distance, 32);
+        assert_eq!(render_distance_warning(16), None);
+        assert_eq!(
+            render_distance_warning(17),
+            Some("Nécessite un ordinateur costaud")
+        );
+        assert_eq!(
+            render_distance_warning(32),
+            Some("Nécessite un ordinateur costaud")
+        );
+        config.graphics.render_distance = 1;
+        config.sanitize();
+        assert_eq!(config.graphics.render_distance, 2);
     }
 
     #[test]

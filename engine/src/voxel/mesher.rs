@@ -4,7 +4,9 @@
 use glam::{IVec3, Vec3};
 
 use crate::renderer::mesh::{MeshData, Vertex};
-use crate::voxel::block::{Block, BlockId, Face, is_opaque_id, is_water_id, tile};
+use crate::voxel::block::{
+    Block, BlockId, Face, is_opaque_id, is_water_id, tile, water_surface_height,
+};
 use crate::voxel::chunk::{CHUNK_SIZE, CHUNK_SIZE_I, Chunk};
 
 /// Description géométrique d'une face : coins dans l'ordre bas-gauche, bas-droite, haut-droite, haut-gauche
@@ -140,7 +142,7 @@ pub fn mesh_chunk_layers(
                 ];
 
                 if block.is_water() {
-                    emit_water_faces(base, &geometries, &lookup, &mut meshes.water);
+                    emit_water_faces(base, block, &geometries, &lookup, &mut meshes.water);
                     continue;
                 }
                 if !block.is_solid() {
@@ -246,16 +248,22 @@ pub fn mesh_chunk(
 /// Émet les faces visibles d'un bloc d'eau dans le maillage transparent.
 ///
 /// Une face n'est dessinée que si le voisin n'est ni de l'eau ni opaque. La surface supérieure
-/// d'une eau affleurante (sans eau au-dessus) est abaissée à 7/8 de bloc, et les faces latérales
-/// suivent cette hauteur.
+/// d'une eau affleurante (sans eau au-dessus) dépend de son type : 7/8 de bloc pour une source,
+/// 1 bloc pour une chute, et une hauteur décroissante pour l'eau courante selon son niveau.
+/// Les faces latérales suivent cette hauteur.
 fn emit_water_faces(
     base: [i32; 3],
+    block: Block,
     geometries: &[FaceGeometry; 6],
     lookup: &dyn Fn(i32, i32, i32) -> BlockId,
     mesh: &mut MeshData,
 ) {
     let water_above = is_water_id(lookup(base[0], base[1] + 1, base[2]));
-    let lowered = !water_above;
+    let surface_height = if water_above {
+        1.0
+    } else {
+        water_surface_height(block.id()).unwrap_or(WATER_SURFACE_HEIGHT)
+    };
     let [u0, v0, u1, v1] = tile_uv(tile::WATER);
     let uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
 
@@ -269,11 +277,7 @@ fn emit_water_faces(
         let normal = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32);
         let start = mesh.vertices.len() as u32;
         for (i, corner) in geom.corners.iter().enumerate() {
-            let local_y = if lowered && corner[1] == 1 {
-                WATER_SURFACE_HEIGHT
-            } else {
-                corner[1] as f32
-            };
+            let local_y = if corner[1] == 1 { surface_height } else { 0.0 };
             mesh.vertices.push(Vertex {
                 position: [
                     (base[0] + corner[0] as i32) as f32,
@@ -484,5 +488,31 @@ mod tests {
             .map(|v| v.position[1])
             .fold(f32::MIN, f32::max);
         assert!((lower_side_max - 5.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn flowing_water_surface_lowers_with_its_level() {
+        let mut chunk = Chunk::new();
+        chunk.set(4, 4, 4, Block::WaterFlow1.id());
+        let layers = water_layers(&chunk);
+        let max_y = layers
+            .water
+            .vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max);
+        let expected = 4.0 + 0.875 - 0.105;
+        assert!((max_y - expected).abs() < 1e-5, "surface : {max_y}");
+
+        let mut chunk = Chunk::new();
+        chunk.set(4, 4, 4, Block::WaterFalling.id());
+        let layers = water_layers(&chunk);
+        let max_y = layers
+            .water
+            .vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max);
+        assert!((max_y - 5.0).abs() < 1e-5, "chute pleine hauteur : {max_y}");
     }
 }

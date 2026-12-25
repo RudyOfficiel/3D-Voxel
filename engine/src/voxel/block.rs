@@ -28,7 +28,20 @@ pub enum Block {
     Sandstone = 15,
     /// Coffre posé par les structures (v0.3.0, étape D).
     Chest = 16,
+    /// Eau en chute libre (v0.4.0).
+    WaterFalling = 17,
+    /// Eau courante, du niveau 1 (près de la source) au niveau 7 (le plus loin).
+    WaterFlow1 = 18,
+    WaterFlow2 = 19,
+    WaterFlow3 = 20,
+    WaterFlow4 = 21,
+    WaterFlow5 = 22,
+    WaterFlow6 = 23,
+    WaterFlow7 = 24,
 }
+
+/// Niveau de flux maximal de l'eau courante depuis une source.
+pub const WATER_MAX_FLOW: u8 = 7;
 
 /// Faces d'un cube voxel. L'ordre fixe l'indexation des tables de maillage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -166,6 +179,14 @@ impl Block {
             14 => Some(Block::GoldOre),
             15 => Some(Block::Sandstone),
             16 => Some(Block::Chest),
+            17 => Some(Block::WaterFalling),
+            18 => Some(Block::WaterFlow1),
+            19 => Some(Block::WaterFlow2),
+            20 => Some(Block::WaterFlow3),
+            21 => Some(Block::WaterFlow4),
+            22 => Some(Block::WaterFlow5),
+            23 => Some(Block::WaterFlow6),
+            24 => Some(Block::WaterFlow7),
             _ => None,
         }
     }
@@ -190,27 +211,73 @@ impl Block {
 
     /// Vrai si le bloc occupe son volume et bloque les déplacements.
     pub const fn is_solid(self) -> bool {
-        !matches!(self, Block::Air | Block::Water)
+        !matches!(self, Block::Air) && !self.is_water()
     }
 
     /// Vrai si le bloc masque totalement la face de son voisin.
     pub const fn is_opaque(self) -> bool {
-        !matches!(self, Block::Air | Block::Water)
+        !matches!(self, Block::Air) && !self.is_water()
     }
 
-    /// Vrai si le bloc est un liquide (seule l'eau l'est en v0.3.0).
+    /// Vrai si le bloc est un liquide (toutes les formes d'eau).
     pub const fn is_liquid(self) -> bool {
-        matches!(self, Block::Water)
+        self.is_water()
     }
 
-    /// Vrai si le bloc est de l'eau.
+    /// Vrai si le bloc est de l'eau : source, chute ou courant.
     pub const fn is_water(self) -> bool {
-        matches!(self, Block::Water)
+        matches!(
+            self,
+            Block::Water
+                | Block::WaterFalling
+                | Block::WaterFlow1
+                | Block::WaterFlow2
+                | Block::WaterFlow3
+                | Block::WaterFlow4
+                | Block::WaterFlow5
+                | Block::WaterFlow6
+                | Block::WaterFlow7
+        )
+    }
+
+    /// Vrai si le bloc est une chute d'eau verticale.
+    pub const fn is_water_falling(self) -> bool {
+        matches!(self, Block::WaterFalling)
+    }
+
+    /// Niveau de flux de l'eau courante : 0 pour une source, 1 à 7 pour un courant,
+    /// `None` pour une chute ou un bloc qui n'est pas de l'eau.
+    pub const fn flow_level(self) -> Option<u8> {
+        match self {
+            Block::Water => Some(0),
+            Block::WaterFlow1 => Some(1),
+            Block::WaterFlow2 => Some(2),
+            Block::WaterFlow3 => Some(3),
+            Block::WaterFlow4 => Some(4),
+            Block::WaterFlow5 => Some(5),
+            Block::WaterFlow6 => Some(6),
+            Block::WaterFlow7 => Some(7),
+            _ => None,
+        }
+    }
+
+    /// Bloc d'eau courante pour un niveau de 1 à 7 ; `None` hors bornes.
+    pub const fn water_flow(level: u8) -> Option<Block> {
+        match level {
+            1 => Some(Block::WaterFlow1),
+            2 => Some(Block::WaterFlow2),
+            3 => Some(Block::WaterFlow3),
+            4 => Some(Block::WaterFlow4),
+            5 => Some(Block::WaterFlow5),
+            6 => Some(Block::WaterFlow6),
+            7 => Some(Block::WaterFlow7),
+            _ => None,
+        }
     }
 
     /// Vrai si le joueur peut casser ce bloc.
     pub const fn is_breakable(self) -> bool {
-        !matches!(self, Block::Air | Block::Bedrock | Block::Water)
+        !matches!(self, Block::Air | Block::Bedrock) && !self.is_water()
     }
 
     /// Tuile d'atlas pour une face donnée.
@@ -238,7 +305,15 @@ impl Block {
                 _ => TABLE_SIDE,
             },
             Block::Bedrock => BEDROCK,
-            Block::Water => WATER,
+            Block::Water
+            | Block::WaterFalling
+            | Block::WaterFlow1
+            | Block::WaterFlow2
+            | Block::WaterFlow3
+            | Block::WaterFlow4
+            | Block::WaterFlow5
+            | Block::WaterFlow6
+            | Block::WaterFlow7 => WATER,
             Block::Sandstone => SANDSTONE,
             Block::CoalOre => COAL_ORE,
             Block::IronOre => IRON_ORE,
@@ -261,7 +336,15 @@ impl Block {
             Block::Planks => "Planches",
             Block::CraftingTable => "Établi",
             Block::Bedrock => "Socle",
-            Block::Water => "Eau",
+            Block::Water
+            | Block::WaterFalling
+            | Block::WaterFlow1
+            | Block::WaterFlow2
+            | Block::WaterFlow3
+            | Block::WaterFlow4
+            | Block::WaterFlow5
+            | Block::WaterFlow6
+            | Block::WaterFlow7 => "Eau",
             Block::Sandstone => "Grès",
             Block::CoalOre => "Minerai de charbon",
             Block::IronOre => "Minerai de fer",
@@ -275,19 +358,30 @@ impl Block {
 /// Vrai si l'identifiant correspond à un bloc solide.
 #[inline]
 pub const fn is_solid_id(id: BlockId) -> bool {
-    id != Block::Air as BlockId && id != Block::Water as BlockId
+    id != Block::Air as BlockId && !is_water_id(id)
 }
 
 /// Vrai si l'identifiant correspond à un bloc opaque (masque les faces voisines).
 #[inline]
 pub const fn is_opaque_id(id: BlockId) -> bool {
-    id != Block::Air as BlockId && id != Block::Water as BlockId
+    id != Block::Air as BlockId && !is_water_id(id)
 }
 
-/// Vrai si l'identifiant correspond à de l'eau.
+/// Vrai si l'identifiant correspond à de l'eau (source, chute ou courant).
 #[inline]
 pub const fn is_water_id(id: BlockId) -> bool {
-    id == Block::Water as BlockId
+    matches!(id, 10 | 17..=24)
+}
+
+/// Hauteur de la surface supérieure visible d'un bloc d'eau, entre 0 et 1.
+/// Renvoie `None` si l'identifiant n'est pas de l'eau.
+pub const fn water_surface_height(id: BlockId) -> Option<f32> {
+    match id {
+        10 => Some(0.875),
+        17 => Some(1.0),
+        18..=24 => Some(0.875 - 0.105 * (id - 17) as f32),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -296,12 +390,36 @@ mod tests {
 
     #[test]
     fn ids_round_trip() {
-        for id in 0..=16u16 {
+        for id in 0..=24u16 {
             let block = Block::from_id(id).unwrap();
             assert_eq!(block.id(), id);
         }
-        assert!(Block::from_id(17).is_none());
+        assert!(Block::from_id(25).is_none());
         assert!(Block::from_id(999).is_none());
+    }
+
+    #[test]
+    fn flowing_water_variants_behave_like_water() {
+        for level in 1..=WATER_MAX_FLOW {
+            let block = Block::water_flow(level).unwrap();
+            assert_eq!(block.flow_level(), Some(level));
+            assert!(block.is_water() && block.is_liquid());
+            assert!(!block.is_solid() && !block.is_opaque() && !block.is_breakable());
+            assert!(is_water_id(block.id()));
+            assert_eq!(block.texture_for(Face::PosY), tile::WATER);
+            assert!(
+                water_surface_height(block.id()).unwrap()
+                    < water_surface_height(Block::Water.id()).unwrap()
+            );
+        }
+        assert_eq!(Block::water_flow(0), None);
+        assert_eq!(Block::water_flow(8), None);
+        assert_eq!(Block::Water.flow_level(), Some(0));
+        assert_eq!(Block::WaterFalling.flow_level(), None);
+        assert!(Block::WaterFalling.is_water() && Block::WaterFalling.is_water_falling());
+        assert_eq!(water_surface_height(Block::WaterFalling.id()), Some(1.0));
+        assert_eq!(water_surface_height(Block::Stone.id()), None);
+        assert!(!Block::PLACEABLE.contains(&Block::WaterFlow1));
     }
 
     #[test]

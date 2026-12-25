@@ -11,7 +11,7 @@ mod menus;
 mod tests;
 mod theme;
 
-use aube_engine::core::config::GameConfig;
+use aube_engine::core::config::{GameConfig, MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE};
 
 pub use ingame::{
     DebugInfo, HudInfo, WorkshopState, chest_window, debug_overlay, hud, inventory_window,
@@ -131,7 +131,10 @@ impl WorldCreation {
             seed_text: seed.to_string(),
             start_hour: config.world.start_hour,
             day_length_seconds: config.world.day_length_seconds.clamp(60.0, 3600.0),
-            render_distance: config.graphics.render_distance.clamp(2, 16),
+            render_distance: config
+                .graphics
+                .render_distance
+                .clamp(MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE),
         }
     }
 
@@ -166,7 +169,9 @@ impl WorldCreation {
         } else {
             900.0
         };
-        let render_distance = self.render_distance.clamp(2, 16);
+        let render_distance = self
+            .render_distance
+            .clamp(MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE);
         Some(WorldSetup {
             name: name.to_string(),
             seed,

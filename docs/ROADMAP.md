@@ -46,12 +46,16 @@ Plan détaillé : [PLAN_V0.3.md](PLAN_V0.3.md).
 - [x] Statistiques, options, mondes, coffre, pause et mort harmonisés ; HUD masqué quand un panneau est ouvert.
 - [x] Correction de la progression de chargement et du comptage des fabrications par lot.
 
-## v0.4.0 — RPG et combat
+## v0.4.0 — Expérience, caméra, animations et eau vivante
 
-- [ ] Expérience, niveaux, points de compétence.
-- [ ] Armes (épée, arc), armures, durabilité, amélioration à l'établi.
-- [ ] Bestiaire élargi, créatures de nuit, premier boss de donjon.
-- [ ] Donjons générés et récompenses.
+Plan détaillé : [PLAN_V0.4.md](PLAN_V0.4.md). Astralith reste un jeu d'exploration et de construction,
+pas un RPG.
+
+- [x] Expérience gagnée en minant des minerais et en tuant des créatures, avec barre d'expérience au HUD.
+- [x] Distance de rendu jusqu'à 32 chunks, avec l'avertissement « Nécessite un ordinateur costaud ».
+- [x] Caméra cyclée avec F5 : troisième personne, première personne, caméra inversée.
+- [x] Animations enrichies du joueur, du Sylvain et du Roncier.
+- [x] Eau qui coule : propagation, chutes, niveaux de courant et reflux, rendu animé.
 
 ## v0.5.0 — Construction et agriculture
 

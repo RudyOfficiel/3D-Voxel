@@ -20,7 +20,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use aube_engine::camera::{Camera, CameraPose};
+use aube_engine::camera::{Camera, CameraMode, CameraPose};
 use aube_engine::core::config::GameConfig;
 use aube_engine::core::rng::mix64;
 use aube_engine::core::{FrameMetrics, InputState, Time};
@@ -459,7 +459,10 @@ impl GameApp {
                 phases.meshing_ms += step.meshing_ms;
                 phases.upload_ms += step.upload_ms;
                 let anchor = session.player.eye_anchor();
-                let pose = session.camera.update(0.0, anchor, &session.world);
+                let pose =
+                    session
+                        .camera
+                        .update_for(session.camera_mode, 0.0, anchor, &session.world);
                 session.last_pose = Some(pose);
             } else {
                 let step = update_session(
@@ -534,7 +537,10 @@ impl GameApp {
             if let Some(block) = session.target_outline {
                 push_block_outline(&mut entity_mesh, block);
             }
-            build_player_mesh(&mut entity_mesh, &session.player, elapsed);
+            // En première personne, le modèle du joueur est masqué pour ne pas gêner la vue.
+            if session.camera_mode != CameraMode::FirstPerson {
+                build_player_mesh(&mut entity_mesh, &session.player, elapsed);
+            }
             for creature in session.creatures.list() {
                 if creature.position.distance(session.player.position) < 64.0 {
                     build_creature_mesh(&mut entity_mesh, creature, elapsed);
@@ -550,13 +556,14 @@ impl GameApp {
             let base_fog_end = (session.world.chunk_radius() as f32 * 16.0 - 2.0).max(24.0);
             let fog_end = (base_fog_end * sky.fog_end_scale).max(16.0);
             let fog_start = (base_fog_end * sky.fog_start_scale).clamp(4.0, fog_end - 4.0);
-            let projection = Camera::new(aspect, fov);
+            let projection = camera_for_view_distance(aspect, fov, session.world.chunk_radius());
             camera_frame = CameraFrame {
                 view_proj: projection.view_projection(pose.eye, pose.target),
                 eye: pose.eye,
                 sky,
                 fog_start,
                 fog_end,
+                time: elapsed,
             };
         } else {
             let (eye, target) = menu_camera(self.menu_world.as_ref(), elapsed);
@@ -569,6 +576,7 @@ impl GameApp {
                 sky,
                 fog_start: 24.0,
                 fog_end: 64.0,
+                time: elapsed,
             };
         }
 
@@ -1065,6 +1073,13 @@ fn build_menu_world() -> World {
     world
 }
 
+/// Caméra de jeu dont le plan lointain couvre toute la distance de rendu (jusqu'à 32 chunks).
+fn camera_for_view_distance(aspect: f32, fov: f32, chunk_radius: i32) -> Camera {
+    let mut camera = Camera::new(aspect, fov);
+    camera.far = (chunk_radius as f32 * 32.0 + 64.0).max(400.0);
+    camera
+}
+
 /// Caméra orbitale lente autour du point de spawn pour le décor du menu.
 fn menu_camera(world: Option<&World>, elapsed: f32) -> (Vec3, Vec3) {
     let Some(world) = world else {
@@ -1162,6 +1177,16 @@ fn push_block_outline(mesh: &mut MeshData, block: IVec3) {
 mod tests {
     use super::test_support::TempDir;
     use super::*;
+
+    #[test]
+    fn camera_far_plane_covers_the_largest_render_distance() {
+        let far = camera_for_view_distance(16.0 / 9.0, 70.0, 32).far;
+        assert!(
+            far > 32.0 * 16.0 + 64.0,
+            "le plan lointain doit couvrir 32 chunks : {far}"
+        );
+        assert!(camera_for_view_distance(16.0 / 9.0, 70.0, 2).far >= 400.0);
+    }
 
     #[test]
     fn first_launch_writes_config_and_next_launch_reads_its_values() {

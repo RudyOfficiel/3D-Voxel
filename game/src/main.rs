@@ -16,6 +16,7 @@ mod crafting;
 mod gameplay;
 mod inventory;
 mod player;
+mod progression;
 mod survival;
 mod ui;
 
@@ -50,6 +51,7 @@ COMMANDES EN JEU :
     Clic droit           Poser un bloc, ouvrir un coffre, manger, nourrir un Sylvain ou le tondre
     1 à 9                Choisir une case de la barre rapide
     E                    Inventaire et artisanat
+    F5                   Changer de caméra (troisième personne, première personne, caméra inversée)
     Échap                Pause
     F11                  Plein écran";
 

@@ -11,7 +11,7 @@ struct Camera {
     moon_color: vec4<f32>,
     ambient_color: vec4<f32>,
     fog_color: vec4<f32>,
-    // x = distance de début du brouillard, y = distance de fin, z/w non utilisés.
+    // x = distance de début du brouillard, y = distance de fin, z = temps écoulé (secondes).
     fog_params: vec4<f32>,
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,
@@ -35,6 +35,7 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) light: vec3<f32>,
     @location(2) view_distance: f32,
+    @location(3) world_position: vec3<f32>,
 };
 
 @vertex
@@ -55,6 +56,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     output.light = input.shade * (camera.ambient_color.rgb + direct);
 
     output.view_distance = length(input.position - camera.camera_pos.xyz);
+    output.world_position = input.position;
     return output;
 }
 
@@ -74,7 +76,13 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 // (environ 190/255) et le mélange alpha est activé par le pipeline `water_pipeline`.
 @fragment
 fn fs_water(input: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSample(atlas_texture, atlas_sampler, input.uv);
+    // Ondulation lente de la texture : l'eau qui coule ondule en surface.
+    let time = camera.fog_params.z;
+    let ripple = vec2<f32>(
+        sin(time * 1.7 + input.world_position.x * 1.9 + input.world_position.z * 1.3),
+        cos(time * 1.3 + input.world_position.z * 2.1 + input.world_position.y * 1.7),
+    ) * 0.0014;
+    let texel = textureSample(atlas_texture, atlas_sampler, input.uv + ripple);
     let lit = texel.rgb * input.light;
 
     let fog_start = camera.fog_params.x;

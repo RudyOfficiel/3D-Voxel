@@ -13,6 +13,7 @@ use aube_engine::voxel::block::Block;
 use aube_engine::world::World;
 
 use crate::inventory::{Inventory, ItemId};
+use crate::progression::Experience;
 use crate::survival::Survival;
 
 /// Demi-largeur de la boîte de collision du joueur (blocs).
@@ -69,6 +70,9 @@ pub struct PlayerSave {
     /// Énergie (0..100), ajoutée en v0.2.0 ; absente des sauvegardes v0.1.x ({défaut : 100}).
     #[serde(default = "full_energy")]
     pub energy: f32,
+    /// Expérience accumulée, ajoutée en v0.4.0 ; absente des sauvegardes antérieures (0 XP).
+    #[serde(default)]
+    pub experience: Experience,
 }
 
 /// Joueur contrôlé par le clavier et la souris.
@@ -104,6 +108,12 @@ pub struct Player {
     pub in_water: bool,
     /// Vrai si la tête (hauteur des yeux) est dans l'eau.
     pub head_in_water: bool,
+    /// Expérience accumulée (minerais et créatures).
+    pub experience: Experience,
+    /// Inclinaison de la tête (radians), recopiée du tangage de la caméra.
+    pub head_pitch: f32,
+    /// Animation d'atterrissage (1 = impact, décroît vers 0).
+    pub land_anim: f32,
 }
 
 impl Player {
@@ -126,6 +136,9 @@ impl Player {
             hurt_flash: 0.0,
             in_water: false,
             head_in_water: false,
+            experience: Experience::default(),
+            head_pitch: 0.0,
+            land_anim: 0.0,
         }
     }
 
@@ -149,6 +162,7 @@ impl Player {
         player.selected = save.selected.min(crate::inventory::HOTBAR_SIZE - 1);
         player.survival = Survival::from_values(save.hunger, save.energy);
         player.inventory = save.inventory.sanitized();
+        player.experience = save.experience.sanitized();
         player
     }
 
@@ -162,7 +176,13 @@ impl Player {
             inventory: self.inventory.clone(),
             hunger: self.survival.hunger,
             energy: self.survival.energy,
+            experience: self.experience,
         }
+    }
+
+    /// Ajoute de l'expérience et renvoie le nombre de niveaux gagnés.
+    pub fn add_xp(&mut self, amount: u64) -> u32 {
+        self.experience.add_xp(amount)
     }
 
     /// Ancre de la caméra troisième personne (hauteur des yeux).
@@ -197,6 +217,14 @@ impl Player {
             Block::CoalOre | Block::IronOre | Block::CopperOre => 1.4,
             Block::GoldOre => 1.8,
             Block::Air | Block::Bedrock | Block::Water => return f32::INFINITY,
+            Block::WaterFalling
+            | Block::WaterFlow1
+            | Block::WaterFlow2
+            | Block::WaterFlow3
+            | Block::WaterFlow4
+            | Block::WaterFlow5
+            | Block::WaterFlow6
+            | Block::WaterFlow7 => return f32::INFINITY,
         };
         match (self.held_item(), block) {
             (
@@ -268,6 +296,7 @@ impl Player {
         self.invulnerable = (self.invulnerable - dt).max(0.0);
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
         self.attack_anim = (self.attack_anim - dt * 5.0).max(0.0);
+        self.land_anim = (self.land_anim - dt * 4.5).max(0.0);
         self.refresh_water_state(world);
 
         // Direction souhaitée, relative à la caméra.
@@ -330,6 +359,7 @@ impl Player {
         }
 
         // Déplacement avec collisions voxel (l'eau n'est pas solide : elle ne bloque pas).
+        let was_on_ground = self.on_ground;
         let solid = |x: i32, y: i32, z: i32| world.is_solid(x, y, z);
         let result = physics::move_body(
             self.position,
@@ -342,6 +372,10 @@ impl Player {
         self.position = result.feet;
         self.velocity = result.velocity;
         self.on_ground = result.on_ground;
+        // Impact d'atterrissage : déclenche l'animation d'écrasement.
+        if !was_on_ground && self.on_ground {
+            self.land_anim = 1.0;
+        }
         self.refresh_water_state(world);
 
         // Orientation du corps vers la direction de déplacement.
@@ -409,6 +443,8 @@ impl Player {
         self.invulnerable = 1.5;
         self.hurt_flash = 0.0;
         self.attack_anim = 0.0;
+        self.land_anim = 0.0;
+        self.head_pitch = 0.0;
         self.in_water = false;
         self.head_in_water = false;
     }
@@ -614,6 +650,41 @@ mod tests {
         assert_eq!(restored.survival.energy, 18.5);
         assert_eq!(restored.inventory.count_item(ItemId::Planks), 10);
         assert_eq!(restored.inventory.count_item(ItemId::StoneAxe), 1);
+    }
+
+    #[test]
+    fn experience_is_saved_gained_and_kept_after_respawn() {
+        let mut player = Player::new(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(player.experience.level(), 1);
+        assert_eq!(player.add_xp(30), 1);
+        assert_eq!(player.experience.xp, 30);
+        assert_eq!(player.experience.level(), 2);
+        let save = player.to_save();
+        let json = serde_json::to_vec(&save).unwrap();
+        let parsed: PlayerSave = serde_json::from_slice(&json).unwrap();
+        assert_eq!(Player::from_save(parsed).experience, player.experience);
+
+        // Ancienne sauvegarde sans champ `experience` : 0 XP.
+        let mut value = serde_json::to_value(save).unwrap();
+        assert!(
+            value
+                .as_object_mut()
+                .unwrap()
+                .remove("experience")
+                .is_some()
+        );
+        let old: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(Player::from_save(old).experience, Experience::default());
+
+        // Une valeurs aberrante est bornée ; la réapparition garde l'expérience.
+        let mut dirty = player.to_save();
+        dirty.experience.xp = u64::MAX;
+        assert_eq!(
+            Player::from_save(dirty).experience.xp,
+            crate::progression::MAX_XP
+        );
+        player.respawn(Vec3::ZERO);
+        assert_eq!(player.experience.xp, 30);
     }
 
     #[test]

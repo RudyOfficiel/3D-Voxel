@@ -1,4 +1,8 @@
-//! Caméra : projection perspective et caméra troisième personne avec anti-collision.
+//! Caméra : projection perspective et caméra avec anti-collision.
+//!
+//! Trois modes sont disponibles (cyclés par F5 dans le jeu) : troisième personne derrière
+//! le personnage, première personne à hauteur des yeux, et caméra inversée devant le
+//! personnage qui le regarde.
 
 use glam::{Mat4, Vec2, Vec3};
 
@@ -69,6 +73,35 @@ pub struct CameraPose {
     pub forward: Vec3,
 }
 
+/// Mode de vue de la caméra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraMode {
+    /// Derrière le personnage.
+    ThirdPerson,
+    /// À hauteur des yeux, sans modèle visible.
+    FirstPerson,
+    /// Devant le personnage, tournée vers lui (caméra inversée).
+    FrontView,
+}
+
+impl CameraMode {
+    /// Ordre de passage de la touche F5.
+    pub const ALL: [CameraMode; 3] = [
+        CameraMode::ThirdPerson,
+        CameraMode::FirstPerson,
+        CameraMode::FrontView,
+    ];
+
+    /// Mode suivant dans le cycle F5.
+    pub const fn next(self) -> Self {
+        match self {
+            CameraMode::ThirdPerson => CameraMode::FirstPerson,
+            CameraMode::FirstPerson => CameraMode::FrontView,
+            CameraMode::FrontView => CameraMode::ThirdPerson,
+        }
+    }
+}
+
 /// Caméra orbitale de troisième personne.
 #[derive(Debug, Clone)]
 pub struct ThirdPersonCamera {
@@ -116,6 +149,51 @@ impl ThirdPersonCamera {
     pub fn zoom(&mut self, scroll: f32) {
         self.desired_distance =
             (self.desired_distance - scroll * 0.9).clamp(self.min_distance, self.max_distance);
+    }
+
+    /// Calcule la pose de la caméra pour le mode courant. `forward` reste toujours la
+    /// direction de visée du joueur (lacet et tangage), même quand la caméra regarde vers lui.
+    pub fn update_for(
+        &mut self,
+        mode: CameraMode,
+        dt: f32,
+        anchor: Vec3,
+        world: &World,
+    ) -> CameraPose {
+        match mode {
+            CameraMode::ThirdPerson => self.update(dt, anchor, world),
+            CameraMode::FirstPerson => {
+                let forward = look_direction(self.yaw, self.pitch);
+                CameraPose {
+                    eye: anchor + forward * 0.05,
+                    target: anchor + forward * 2.0,
+                    forward,
+                }
+            }
+            CameraMode::FrontView => {
+                let forward = look_direction(self.yaw, self.pitch);
+                let target_distance = self.desired_distance;
+                let blocked_distance =
+                    physics::raycast(anchor, forward, target_distance + 0.2, |x, y, z| {
+                        world.is_solid(x, y, z)
+                    })
+                    .map(|hit| (hit.distance - 0.25).max(0.35));
+                let allowed = blocked_distance.map_or(target_distance, |d| d.min(target_distance));
+                if allowed < self.distance {
+                    self.distance = allowed;
+                } else {
+                    let blend = 1.0 - (-10.0 * dt.max(0.0)).exp();
+                    self.distance += (allowed - self.distance) * blend;
+                }
+                self.distance = self.distance.clamp(0.35, self.max_distance);
+                let eye = anchor + forward * self.distance;
+                CameraPose {
+                    eye,
+                    target: anchor,
+                    forward,
+                }
+            }
+        }
     }
 
     /// Calcule la pose de la caméra autour d'une ancre (hauteur des yeux du personnage).
@@ -270,6 +348,83 @@ mod tests {
             camera.distance < 4.0,
             "le solide derrière l'eau doit bloquer la caméra : {}",
             camera.distance
+        );
+        assert!(camera.distance >= 0.35);
+    }
+
+    #[test]
+    fn camera_modes_cycle_with_f5_order() {
+        assert_eq!(CameraMode::ThirdPerson.next(), CameraMode::FirstPerson);
+        assert_eq!(CameraMode::FirstPerson.next(), CameraMode::FrontView);
+        assert_eq!(CameraMode::FrontView.next(), CameraMode::ThirdPerson);
+        assert_eq!(CameraMode::ALL.len(), 3);
+    }
+
+    #[test]
+    fn first_person_eye_is_at_the_anchor_and_looks_forward() {
+        let mut world = World::new("test", 2026, 2);
+        let spawn = world.spawn_point();
+        world.update_streaming(
+            IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32),
+            usize::MAX,
+        );
+        let anchor = Vec3::new(spawn.x, spawn.y + 1.55, spawn.z);
+        let mut camera = ThirdPersonCamera::new();
+        camera.yaw = 0.0;
+        camera.pitch = 0.0;
+        let pose = camera.update_for(CameraMode::FirstPerson, 0.016, anchor, &world);
+        assert!((pose.eye - anchor).length() < 0.1, "œil = {:?}", pose.eye);
+        assert!((pose.forward - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
+        let view = (pose.target - pose.eye).normalize();
+        assert!(
+            (view - pose.forward).length() < 1e-5,
+            "regarde vers l'avant"
+        );
+    }
+
+    #[test]
+    fn front_view_camera_looks_back_at_the_player_and_respects_walls() {
+        let mut world = World::new("test", 2026, 2);
+        let spawn = world.spawn_point();
+        world.update_streaming(
+            IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32),
+            usize::MAX,
+        );
+        let x = spawn.x.floor() as i32;
+        let z0 = spawn.z.floor() as i32;
+        let ay = (spawn.y + 1.0).floor() as i32;
+        // Dégage le couloir devant le joueur (yaw 0 regarde vers -Z).
+        for z in 1..=8 {
+            for y in (ay - 1)..=(ay + 1) {
+                let _ = world.set_block(x, y, z0 - z, Block::Air.id());
+            }
+        }
+        let anchor = Vec3::new(spawn.x, spawn.y + 1.0, spawn.z);
+        let mut camera = ThirdPersonCamera::new();
+        camera.yaw = 0.0;
+        camera.pitch = 0.0;
+        camera.desired_distance = 5.0;
+        camera.distance = 5.0;
+        let pose = camera.update_for(CameraMode::FrontView, 0.016, anchor, &world);
+        assert!(
+            (pose.eye.z - (anchor.z - 5.0)).abs() < 0.05,
+            "caméra devant le joueur : {:?}",
+            pose.eye
+        );
+        let view = (pose.target - pose.eye).normalize();
+        assert!(
+            (view - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-5,
+            "la caméra regarde vers le joueur (+Z) : {view:?}"
+        );
+        assert!((pose.forward - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
+
+        // Un mur devant rapproche la caméra.
+        assert!(world.set_block(x, ay, z0 - 2, Block::Stone.id()));
+        let pose = camera.update_for(CameraMode::FrontView, 0.016, anchor, &world);
+        assert!(
+            pose.eye.z > anchor.z - 2.0,
+            "le mur doit rapprocher la caméra : {:?}",
+            pose.eye
         );
         assert!(camera.distance >= 0.35);
     }

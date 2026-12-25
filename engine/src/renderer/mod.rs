@@ -46,7 +46,7 @@ struct CameraUniform {
     moon_color: [f32; 4],
     ambient_color: [f32; 4],
     fog_color: [f32; 4],
-    /// x = début du brouillard, y = fin du brouillard.
+    /// x = début du brouillard, y = fin du brouillard, z = temps écoulé (eau animée).
     fog_params: [f32; 4],
     sky_zenith: [f32; 4],
     sky_horizon: [f32; 4],
@@ -65,6 +65,8 @@ pub struct CameraFrame {
     pub fog_start: f32,
     /// Distance où le brouillard est total.
     pub fog_end: f32,
+    /// Temps écoulé (secondes), pour animer l'eau.
+    pub time: f32,
 }
 
 fn rgba(color: [f32; 3], alpha: f32) -> [f32; 4] {
@@ -84,7 +86,7 @@ impl CameraFrame {
             moon_color: rgba(sky.moon_color, 1.0),
             ambient_color: rgba(sky.ambient_color, 1.0),
             fog_color: rgba(sky.fog_color, 1.0),
-            fog_params: [self.fog_start, self.fog_end, 0.0, 0.0],
+            fog_params: [self.fog_start, self.fog_end, self.time, 0.0],
             sky_zenith: rgba(sky.sky_zenith, 1.0),
             sky_horizon: rgba(sky.sky_horizon, 1.0),
             sky_params: [

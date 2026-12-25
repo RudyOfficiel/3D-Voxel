@@ -382,8 +382,8 @@ pub fn hud(ctx: &egui::Context, atlas: TextureId, player: &Player, info: &HudInf
         }
     }
 
-    // --- Vitalité (en haut à gauche) ---
-    let vitals = Rect::from_min_size(content.left_top() + vec2(18.0, 14.0), vec2(292.0, 116.0));
+    // --- Vitalité et expérience (en haut à gauche) ---
+    let vitals = Rect::from_min_size(content.left_top() + vec2(18.0, 14.0), vec2(292.0, 149.0));
     painter.rect_filled(
         vitals.translate(vec2(0.0, 3.0)),
         CornerRadius::same(13),
@@ -448,6 +448,21 @@ pub fn hud(ctx: &egui::Context, atlas: TextureId, player: &Player, info: &HudInf
         MAX_ENERGY,
         Color32::from_rgb(92, 170, 232),
         survival.is_exhausted(),
+        time,
+    );
+    // Barre d'expérience : progression vers le niveau suivant.
+    let (xp_level, xp_into_level, xp_needed) = player.experience.progress();
+    let xp_label = format!("EXPÉRIENCE · Niv. {xp_level}");
+    vital_bar(
+        ctx,
+        &painter,
+        vitals,
+        3,
+        &xp_label,
+        xp_into_level as f32,
+        xp_needed.max(1) as f32,
+        Color32::from_rgb(112, 208, 120),
+        false,
         time,
     );
 
@@ -699,7 +714,7 @@ pub fn hud(ctx: &egui::Context, atlas: TextureId, player: &Player, info: &HudInf
         painter.text(
             Pos2::new(content.center().x, content.bottom() - 14.0),
             Align2::CENTER_CENTER,
-            "ZQSD / WASD · Maj · Espace     |     Clic gauche : casser / attaquer     |     E : inventaire     |     Échap : pause",
+            "ZQSD / WASD · Maj · Espace     |     Clic gauche : casser / attaquer     |     E : inventaire     |     F5 : caméra     |     Échap : pause",
             FontId::proportional(11.5),
             Color32::from_rgba_unmultiplied(225, 230, 242, 160),
         );

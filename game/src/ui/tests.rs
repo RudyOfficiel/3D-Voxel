@@ -512,11 +512,26 @@ fn world_creation_validates_rerolls_and_clamps_values() {
     // Valeurs hors bornes ramenées dans les limites du jeu.
     creation.start_hour = 25.0;
     creation.day_length_seconds = 5.0;
+    creation.render_distance = 16;
+    let setup = creation.setup().unwrap();
+    assert_eq!(setup.render_distance, 16);
+    assert_eq!(
+        aube_engine::core::config::render_distance_warning(setup.render_distance),
+        None,
+        "pas d'avertissement jusqu'à 16 chunks"
+    );
+    creation.render_distance = 32;
+    let setup = creation.setup().unwrap();
+    assert_eq!(setup.render_distance, 32);
+    assert_eq!(
+        aube_engine::core::config::render_distance_warning(setup.render_distance),
+        Some("Nécessite un ordinateur costaud")
+    );
     creation.render_distance = 99;
     let setup = creation.setup().unwrap();
     assert_eq!(setup.start_hour, 1.0);
     assert_eq!(setup.day_length_seconds, 60.0);
-    assert_eq!(setup.render_distance, 16);
+    assert_eq!(setup.render_distance, 32);
 }
 
 #[test]

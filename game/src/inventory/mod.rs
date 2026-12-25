@@ -136,7 +136,14 @@ impl ItemId {
             Block::CopperOre => Some(ItemId::RawCopper),
             Block::GoldOre => Some(ItemId::RawGold),
             Block::Chest => Some(ItemId::Chest),
-            Block::Air | Block::Bedrock | Block::Water => None,
+            Block::Air | Block::Bedrock | Block::Water | Block::WaterFalling => None,
+            Block::WaterFlow1
+            | Block::WaterFlow2
+            | Block::WaterFlow3
+            | Block::WaterFlow4
+            | Block::WaterFlow5
+            | Block::WaterFlow6
+            | Block::WaterFlow7 => None,
         }
     }
 

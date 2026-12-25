@@ -9,7 +9,9 @@ use egui::{
     pos2, vec2,
 };
 
-use aube_engine::core::config::{ControlsConfig, GameConfig};
+use aube_engine::core::config::{
+    ControlsConfig, GameConfig, MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE, render_distance_warning,
+};
 use aube_engine::core::rng::hash2;
 use aube_engine::save::WorldSummary;
 use aube_engine::world::GENERATOR_VERSION;
@@ -924,8 +926,10 @@ pub fn new_world_screen(
                                     if !compact {
                                         ui.add_space(10.0);
                                         let (titre, astuce) = world_advice(creation.start_hour);
-                                        let rendu = if creation.render_distance >= 12 {
-                                            "Grande distance : prévoyez une machine solide."
+                                        let rendu = if let Some(warning) =
+                                            render_distance_warning(creation.render_distance)
+                                        {
+                                            warning
                                         } else if creation.render_distance <= 4 {
                                             "Petite distance : chargement rapide, idéal pour débuter."
                                         } else {
@@ -1079,18 +1083,32 @@ pub fn new_world_screen(
                                         GOLD_BRIGHT,
                                     );
                                     ui.add(
-                                        egui::Slider::new(&mut creation.render_distance, 2..=16)
-                                            .suffix(" chunks"),
+                                        egui::Slider::new(
+                                            &mut creation.render_distance,
+                                            MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE,
+                                        )
+                                        .suffix(" chunks"),
                                     );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Chargé sur {} × {} chunks · plus la distance est grande, plus le monde est gourmand.",
-                                            2 * creation.render_distance + 1,
-                                            2 * creation.render_distance + 1
-                                        ))
-                                        .size(10.5)
-                                        .color(MUTED),
-                                    );
+                                    if let Some(warning) =
+                                        render_distance_warning(creation.render_distance)
+                                    {
+                                        ui.label(
+                                            RichText::new(warning)
+                                                .size(11.5)
+                                                .strong()
+                                                .color(Color32::from_rgb(255, 190, 112)),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Chargé sur {} × {} chunks · plus la distance est grande, plus le monde est gourmand.",
+                                                2 * creation.render_distance + 1,
+                                                2 * creation.render_distance + 1
+                                            ))
+                                            .size(10.5)
+                                            .color(MUTED),
+                                        );
+                                    }
                                 });
                             if reroll_clicked {
                                 action.reroll = true;
@@ -1155,6 +1173,7 @@ const CONTROL_HELP: &[(&str, &str)] = &[
     ("Poser / utiliser", "Clic droit"),
     ("Choisir une case", "1 à 9"),
     ("Inventaire et établi", "E"),
+    ("Changer de caméra", "F5"),
     ("Pause", "Échap"),
     ("Plein écran", "F11"),
     ("Statistiques", "F3"),
@@ -1296,16 +1315,30 @@ pub fn settings_screen(
                                             action.changed |= setting_row(
                                                 ui,
                                                 "Distance de rendu",
-                                                "Rayon de chargement des chunks autour du joueur.",
+                                                "Rayon de chargement des chunks autour du joueur (2 à 32).",
                                                 left_w,
                                                 |ui| {
                                                     let response = ui.add(
-                                                        egui::Slider::new(&mut config.graphics.render_distance, 2..=16)
-                                                            .suffix(" chunks"),
+                                                        egui::Slider::new(
+                                                            &mut config.graphics.render_distance,
+                                                            MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE,
+                                                        )
+                                                        .suffix(" chunks"),
                                                     );
                                                     response.changed()
                                                 },
                                             );
+                                            if let Some(warning) =
+                                                render_distance_warning(config.graphics.render_distance)
+                                            {
+                                                ui.label(
+                                                    RichText::new(warning)
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(Color32::from_rgb(255, 190, 112)),
+                                                );
+                                                ui.add_space(4.0);
+                                            }
                                             action.changed |= setting_row(
                                                 ui,
                                                 "Champ de vision",
@@ -1338,7 +1371,7 @@ pub fn settings_screen(
                                         });
                                     ui.add_space(6.0);
                                     ui.label(
-                                        RichText::new("La distance de rendu s'applique au prochain chargement ou à la reprise de la partie. Vous pouvez aussi la régler monde par monde lors de la création.")
+                                        RichText::new("La distance de rendu s'applique immédiatement en jeu. Au-delà de 16 chunks, le chargement demande un ordinateur puissant. Vous pouvez aussi la régler monde par monde lors de la création.")
                                             .size(10.5)
                                             .color(MUTED),
                                     );

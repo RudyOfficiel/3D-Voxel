@@ -5,7 +5,7 @@
 use glam::{IVec3, Vec3};
 use winit::keyboard::KeyCode;
 
-use aube_engine::camera::{CameraPose, ThirdPersonCamera};
+use aube_engine::camera::{CameraMode, CameraPose, ThirdPersonCamera};
 use aube_engine::core::InputState;
 use aube_engine::core::input::{MOUSE_LEFT, MOUSE_RIGHT};
 use aube_engine::physics::{self, Aabb};
@@ -24,6 +24,7 @@ use crate::gameplay::save_game::LoadedGame;
 use crate::gameplay::{Creatures, Drops, save_game};
 use crate::inventory::{HOTBAR_SIZE, ItemId};
 use crate::player::Player;
+use crate::progression::mining_xp;
 use crate::survival::leaves_give_berries;
 use crate::ui::{ChestAction, DeathAction, InventoryAction, PauseAction};
 
@@ -35,6 +36,10 @@ pub(super) const REACH_BLOCKS: f32 = 6.0;
 pub(super) const REACH_CREATURES: f32 = 4.0;
 /// Durée d'affichage d'une notification.
 pub(super) const TOAST_DURATION: f32 = 3.2;
+/// Intervalle entre deux pas de simulation de l'eau (secondes).
+const WATER_TICK_INTERVAL: f32 = 0.15;
+/// Nombre maximal de cases d'eau examinées par pas de simulation.
+const WATER_UPDATES_PER_TICK: usize = 512;
 
 const HOTBAR_KEYS: [KeyCode; HOTBAR_SIZE] = [
     KeyCode::Digit1,
@@ -64,6 +69,8 @@ pub(super) struct Session {
     pub(super) clock: WorldClock,
     pub(super) player: Player,
     pub(super) camera: ThirdPersonCamera,
+    /// Mode de vue courant (F5 : troisième personne, première personne, caméra inversée).
+    pub(super) camera_mode: CameraMode,
     pub(super) creatures: Creatures,
     /// Objets tombés au sol (inventaire lâché à la mort).
     pub(super) drops: Drops,
@@ -80,6 +87,8 @@ pub(super) struct Session {
     pub(super) toast: Option<(String, f32)>,
     pub(super) save_status: Option<(String, f32)>,
     pub(super) autosave_timer: f32,
+    /// Accumulateur de la simulation de l'eau.
+    pub(super) water_timer: f32,
     pub(super) last_pose: Option<CameraPose>,
     /// Vrai pendant le chargement initial progressif des chunks autour du joueur.
     pub(super) loading: bool,
@@ -103,6 +112,7 @@ impl Session {
             clock,
             player,
             camera: ThirdPersonCamera::new(),
+            camera_mode: CameraMode::ThirdPerson,
             creatures,
             drops: Drops::new(),
             paused: false,
@@ -115,6 +125,7 @@ impl Session {
             toast: None,
             save_status: None,
             autosave_timer: 0.0,
+            water_timer: 0.0,
             last_pose: None,
             loading: true,
             events: Vec::new(),
@@ -291,6 +302,8 @@ pub(super) fn update_session(
                 session.camera.zoom(scroll);
             }
         }
+        // La tête du personnage suit l'inclinaison de la caméra.
+        session.player.head_pitch = session.camera.pitch;
 
         let was_on_ground = session.player.on_ground;
         let step_before = (session.player.walk_phase / std::f32::consts::PI).floor() as i32;
@@ -326,7 +339,9 @@ pub(super) fn update_session(
         let alive = !session.player.is_dead();
 
         let anchor = session.player.eye_anchor();
-        let pose = session.camera.update(dt, anchor, &session.world);
+        let pose = session
+            .camera
+            .update_for(session.camera_mode, dt, anchor, &session.world);
 
         if alive {
             for (index, key) in HOTBAR_KEYS.iter().enumerate() {
@@ -350,6 +365,13 @@ pub(super) fn update_session(
             }
         }
 
+        // Physique de l'eau : propagation des sources, chutes et reflux.
+        session.water_timer += dt;
+        while session.water_timer >= WATER_TICK_INTERVAL {
+            session.water_timer -= WATER_TICK_INTERVAL;
+            session.world.tick_water(WATER_UPDATES_PER_TICK);
+        }
+
         let center = feet_center(session.player.position);
         let streamed = session.streaming.update_playing(&mut session.world, center);
         step.unloaded = streamed.unloaded;
@@ -359,7 +381,9 @@ pub(super) fn update_session(
         session.last_pose = Some(pose);
     } else {
         let anchor = session.player.eye_anchor();
-        let pose = session.camera.update(0.0, anchor, &session.world);
+        let pose = session
+            .camera
+            .update_for(session.camera_mode, 0.0, anchor, &session.world);
         session.mining = None;
         if session.player.is_dead() {
             // Pendant l'écran de mort, les objets lâchés finissent de tomber.
@@ -415,6 +439,17 @@ pub(super) fn handle_session_key(session: &mut Session, code: KeyCode) -> Option
             return Some(true);
         }
         return None;
+    }
+    // F5 : cycle des modes de caméra, uniquement quand le joueur contrôle son personnage.
+    if code == KeyCode::F5 && session.input_locked() {
+        session.camera_mode = session.camera_mode.next();
+        let label = match session.camera_mode {
+            CameraMode::ThirdPerson => "troisième personne",
+            CameraMode::FirstPerson => "première personne",
+            CameraMode::FrontView => "caméra inversée",
+        };
+        session.set_toast(format!("Caméra : {label}"));
+        return Some(true);
     }
     match code {
         KeyCode::Escape => {
@@ -644,6 +679,24 @@ pub(super) fn respawn_player(session: &mut Session) {
     session.set_toast("Vous vous réveillez à l'orée de la forêt…");
 }
 
+/// Ajoute de l'expérience au joueur. Un gain de niveau affiche toujours un message ;
+/// `announce` affiche aussi le montant gagné sinon.
+pub(super) fn award_xp(session: &mut Session, amount: u64, announce: bool) {
+    if amount == 0 {
+        return;
+    }
+    let levels = session.player.add_xp(amount);
+    if levels > 0 {
+        session.set_toast(format!(
+            "Niveau {} ! (+{} XP)",
+            session.player.experience.level(),
+            amount
+        ));
+    } else if announce {
+        session.set_toast(format!("+{amount} XP"));
+    }
+}
+
 /// Texte lisible des objets ramassés, regroupés par objet : « Terre ×12, Planches ×4 ».
 pub(super) fn describe_gains(gains: &[(ItemId, u32)]) -> String {
     let mut totals: Vec<(ItemId, u32)> = Vec::new();
@@ -728,10 +781,12 @@ pub(super) fn handle_interactions(
                 .get(index)
                 .map(|creature| creature.kind);
             let kind_name = kind.map(|kind| kind.display_name()).unwrap_or("Créature");
+            let xp = kind.map_or(0, |kind| kind.xp_reward());
             let drops = session.creatures.hit(index, damage, origin);
+            let killed = drops.is_some();
             if let Some(kind) = kind {
                 session.push_event(GameEvent::CreatureHit(kind));
-                if drops.is_some() {
+                if killed {
                     session.push_event(GameEvent::CreatureKilled(kind));
                 }
             }
@@ -744,11 +799,24 @@ pub(super) fn handle_interactions(
                         gains.push(format!("{} ×{}", item.display_name(), gained));
                     }
                 }
-                if gains.is_empty() {
-                    session.set_toast(format!("{kind_name} vaincu"));
+                let xp_suffix = if xp > 0 {
+                    format!(" · +{xp} XP")
                 } else {
-                    session.set_toast(format!("{kind_name} vaincu : {}", gains.join(", ")));
+                    String::new()
+                };
+                if gains.is_empty() {
+                    session.set_toast(format!("{kind_name} vaincu{xp_suffix}"));
+                } else {
+                    session.set_toast(format!(
+                        "{kind_name} vaincu : {}{xp_suffix}",
+                        gains.join(", ")
+                    ));
                 }
+            }
+            if killed && xp > 0 {
+                // Le message de victoire contient déjà le montant ; seul un niveau gagné
+                // remplace la notification.
+                award_xp(session, xp, false);
             }
         }
     }
@@ -840,6 +908,11 @@ pub(super) fn handle_interactions(
                             } else if berries {
                                 session.set_toast("Baies récoltées ×1");
                             }
+                        }
+                        // Miner un minerai rapporte de l'expérience.
+                        let xp = mining_xp(block);
+                        if xp > 0 {
+                            award_xp(session, xp, true);
                         }
                         if chest_spilled {
                             session.set_toast("Contenu du coffre lâché au sol");
@@ -941,7 +1014,8 @@ pub(super) fn handle_interactions(
                 let inside_world = (0..aube_engine::world::WORLD_HEIGHT).contains(&place.y);
                 let target = session.world.get_block(place.x, place.y, place.z);
                 // Poser dans une case vide ou dans l'eau est autorisé : le bloc remplace l'eau.
-                if inside_world && (target == Block::Air.id() || target == Block::Water.id()) {
+                let target_is_water = Block::from_id(target).is_some_and(|block| block.is_water());
+                if inside_world && (target == Block::Air.id() || target_is_water) {
                     let cell = Aabb::new(
                         Vec3::new(place.x as f32, place.y as f32, place.z as f32),
                         Vec3::new(
@@ -1017,6 +1091,135 @@ mod tests {
             session.loading_progress(),
             1.0,
             "file vide et maillages pris : 100 %, pas de retour à zéro"
+        );
+    }
+
+    #[test]
+    fn f5_cycles_camera_modes_only_while_playing() {
+        let mut session = test_session();
+        assert_eq!(session.camera_mode, CameraMode::ThirdPerson);
+        assert_eq!(handle_session_key(&mut session, KeyCode::F5), Some(true));
+        assert_eq!(session.camera_mode, CameraMode::FirstPerson);
+        let (toast, _) = session.toast.as_ref().expect("message de caméra");
+        assert!(toast.contains("première personne"), "message : {toast}");
+        assert_eq!(handle_session_key(&mut session, KeyCode::F5), Some(true));
+        assert_eq!(session.camera_mode, CameraMode::FrontView);
+        assert_eq!(handle_session_key(&mut session, KeyCode::F5), Some(true));
+        assert_eq!(session.camera_mode, CameraMode::ThirdPerson);
+
+        // En pause ou mort, F5 ne change rien.
+        session.paused = true;
+        assert_eq!(handle_session_key(&mut session, KeyCode::F5), None);
+        assert_eq!(session.camera_mode, CameraMode::ThirdPerson);
+        session.paused = false;
+        session.player.health = 0.0;
+        assert_eq!(handle_session_key(&mut session, KeyCode::F5), None);
+        assert_eq!(session.camera_mode, CameraMode::ThirdPerson);
+    }
+
+    #[test]
+    fn mining_ores_grants_experience_and_fills_the_bar() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 4);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::CoalOre.id())
+        );
+        let mut mine = InputState::new();
+        mine.set_mouse_button(MouseButton::Left, true);
+        let mut broken = false;
+        for _ in 0..180 {
+            handle_interactions(&mut session, pose, &mine, 1.0 / 60.0);
+            if session
+                .take_events()
+                .contains(&GameEvent::BreakBlock(Block::CoalOre))
+            {
+                broken = true;
+                break;
+            }
+            mine.end_frame();
+        }
+        assert!(broken, "le minerai doit être cassé");
+        assert_eq!(session.player.experience.xp, 2);
+        let (toast, _) = session.toast.as_ref().expect("message d'expérience");
+        assert!(toast.contains("+2 XP"), "message : {toast}");
+
+        // Casser un bloc ordinaire ne donne rien.
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Dirt.id())
+        );
+        let mut mine = InputState::new();
+        mine.set_mouse_button(MouseButton::Left, true);
+        for _ in 0..90 {
+            handle_interactions(&mut session, pose, &mine, 1.0 / 60.0);
+            mine.end_frame();
+            if session.world.get_block(target.x, target.y, target.z) == Block::Air.id() {
+                break;
+            }
+        }
+        assert_eq!(session.player.experience.xp, 2);
+    }
+
+    #[test]
+    fn killing_creatures_grants_experience_and_levels_up() {
+        let (mut session, pose) = sky_session();
+        session.player.experience.xp = 28;
+        session
+            .creatures
+            .spawn_at(CreatureKind::Sylvain, Vec3::new(8.5, 60.4, 5.5));
+        let mut input = InputState::new();
+        // Le Sylvain a 8 PV : deux coups d'épée (5 dégâts) le tuent.
+        session.player.inventory.add_item(ItemId::StoneSword, 1);
+        session.player.selected = 0;
+        let mut kills = 0;
+        for _ in 0..4 {
+            session.player.attack_cooldown = 0.0;
+            input.set_mouse_button(MouseButton::Left, false);
+            input.end_frame();
+            input.set_mouse_button(MouseButton::Left, true);
+            handle_interactions(&mut session, pose, &input, 1.0 / 60.0);
+            input.end_frame();
+            if session.creatures.list().is_empty() {
+                kills += 1;
+                break;
+            }
+        }
+        assert_eq!(kills, 1, "le Sylvain doit être tué");
+        // 28 + 2 = 30 XP : passage au niveau 2.
+        assert_eq!(session.player.experience.xp, 30);
+        assert_eq!(session.player.experience.level(), 2);
+        let (toast, _) = session.toast.as_ref().expect("message de niveau");
+        assert!(toast.contains("Niveau 2"), "message : {toast}");
+    }
+
+    #[test]
+    fn session_water_flows_when_a_block_is_removed() {
+        let mut session = test_session();
+        let spawn = session.world.spawn_point();
+        let (cx, cz) = (spawn.x.floor() as i32, spawn.z.floor() as i32);
+        let y = 55;
+        for x in (cx - 2)..=(cx + 12) {
+            for z in (cz - 2)..=(cz + 2) {
+                for clear in (y + 1)..=(y + 4) {
+                    let _ = session.world.set_block(x, clear, z, Block::Air.id());
+                }
+                let _ = session.world.set_block(x, y, z, Block::Stone.id());
+            }
+        }
+        assert!(session.world.set_block(cx, y + 1, cz, Block::Water.id()));
+        // Laisse la physique avancer en jeu.
+        let idle = InputState::new();
+        session.player.position = Vec3::new(spawn.x, y as f32 + 2.0, spawn.z);
+        for _ in 0..120 {
+            update_session(&mut session, &idle, 0.05, 0.0026, true);
+        }
+        assert_eq!(
+            session.world.get_block(cx + 3, y + 1, cz),
+            Block::water_flow(3).unwrap().id(),
+            "l'eau doit couler à trois blocs de la source"
         );
     }
 

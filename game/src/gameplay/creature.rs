@@ -123,6 +123,14 @@ impl CreatureKind {
             CreatureKind::Roncier => &[(ItemId::ThornShard, 1), (ItemId::RawMeat, 1)],
         }
     }
+
+    /// Expérience gagnée en tuant cette créature (v0.4.0).
+    pub const fn xp_reward(self) -> u64 {
+        match self {
+            CreatureKind::Sylvain => 2,
+            CreatureKind::Roncier => 6,
+        }
+    }
 }
 
 /// Attaque portée par une créature à une trame donnée.
@@ -187,6 +195,8 @@ pub struct Creature {
     pub walk_phase: f32,
     pub move_amount: f32,
     pub hurt_flash: f32,
+    /// Animation d'attaque (1 = frappe, décroît vers 0).
+    pub attack_anim: f32,
     /// Temps de repousse de la laine restant (0 = laine prête).
     pub wool_timer: f32,
     /// Temps restant de satiété après avoir été nourri (0 = non nourri).
@@ -216,6 +226,7 @@ impl Creature {
             walk_phase: rng.range(0.0, std::f32::consts::TAU),
             move_amount: 0.0,
             hurt_flash: 0.0,
+            attack_anim: 0.0,
             wool_timer: 0.0,
             fed_timer: 0.0,
             breed_cooldown: 0.0,
@@ -341,6 +352,7 @@ impl Creature {
     ) -> Option<AttackEvent> {
         let dt = dt.max(0.0);
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
+        self.attack_anim = (self.attack_anim - dt * 4.0).max(0.0);
         self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
         self.wool_timer = (self.wool_timer - dt).max(0.0);
         self.fed_timer = (self.fed_timer - dt).max(0.0);
@@ -442,6 +454,7 @@ impl Creature {
                 if can_reach {
                     if self.attack_cooldown <= 0.0 {
                         self.attack_cooldown = 1.25;
+                        self.attack_anim = 1.0;
                         attack = Some(AttackEvent {
                             damage: self.kind.attack_damage(),
                             from: self.position,

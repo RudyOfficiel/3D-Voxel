@@ -35,7 +35,7 @@ Aucun asset externe n'est utilisé : les sons et musiques sont synthétisés par
 2. **Survivre** : santé, faim, énergie, nourriture (baies et viande), nage, créatures hostiles et dangers
    de la nuit.
 3. **Construire** : casser, poser, aménager un abri, un établi, une ferme, ranger son butin dans des coffres.
-4. **Progresser** : outils en pierre, puis en métaux ; équipement et compétences à terme.
+4. **Progresser** : outils en pierre, puis en métaux ; expérience accumulée au fil des actions.
 5. **Partager** : monde coopératif hébergé par un joueur, invitations, sauvegarde serveur.
 
 ## Première version (v0.1) — périmètre assumé
@@ -74,8 +74,23 @@ Aucun asset externe n'est utilisé : les sons et musiques sont synthétisés par
 - **Compatibilité** : les anciens mondes v0.1.x et v0.2.0 gardent leur terrain d'origine grâce au
   générateur versionné.
 
-## Ce qui n'est pas encore dans le jeu (après la v0.3)
+## v0.4 — Expérience, caméra, animations et eau vivante
 
-Eau dynamique (écoulement, blocs sources), oxygène et noyade, fusion des minerais et outils/armures en
-métal, donjons et boss, agriculture, pêche, montures, équipement avancé, éditeur de monde, manettes,
-multijoueur. Ces éléments sont planifiés dans la feuille de route et l'architecture est préparée pour eux.
+- **Expérience** : XP gagnée en minant des minerais (charbon 2, cuivre 3, fer 5, or 8) et en tuant des
+  créatures (Sylvain 2, Roncier 6), avec une barre d'expérience et des niveaux au HUD. L'XP est
+  sauvegardée et servira plus tard ; elle n'a pas encore d'effet sur les statistiques.
+- **Caméra** : F5 cycle entre la troisième personne, la première personne et la caméra inversée qui
+  regarde le joueur.
+- **Distance de rendu** : réglable jusqu'à 32 chunks, avec l'avertissement « Nécessite un ordinateur
+  costaud » pour les grandes distances.
+- **Animations** : ancrage, marche, course, saut, nage, attaque, atterrissage et blessure pour le
+  joueur ; repos, déplacement, attaque et blessure pour le Sylvain et le Roncier.
+- **Eau qui coule** : propagation depuis les sources, chutes, sept niveaux de courant, reflux quand
+  l'alimentation est coupée et surface ondulée à l'écran. La nage reste celle de la v0.3.
+
+## Ce qui n'est pas encore dans le jeu (après la v0.4)
+
+Oxygène et noyade, fusion des minerais et outils en métal, agriculture, pêche, montures, éditeur de
+monde, manettes, multijoueur. Ces éléments sont planifiés dans la feuille de route et l'architecture est
+préparée pour eux. Astralith n'est pas un jeu de rôle : il n'y a ni armes, ni armures, ni compétences, ni
+donjons, ni boss.
