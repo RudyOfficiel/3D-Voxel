@@ -4,6 +4,7 @@
 //! touches, actions d'interface) vivent dans [`session`], sans dépendance à la fenêtre ni au GPU.
 
 mod session;
+mod streaming;
 #[cfg(test)]
 mod test_support;
 
@@ -23,7 +24,6 @@ use aube_engine::camera::{Camera, CameraPose};
 use aube_engine::core::config::GameConfig;
 use aube_engine::core::rng::mix64;
 use aube_engine::core::{InputState, Time};
-use aube_engine::physics;
 use aube_engine::renderer::mesh::MeshData;
 use aube_engine::renderer::{CameraFrame, EguiHost, FrameData, Renderer};
 use aube_engine::save::{SaveManager, WorldSummary};
@@ -37,13 +37,11 @@ use crate::gameplay::{build_creature_mesh, build_drop_mesh, load_game};
 use crate::player::model::build_player_mesh;
 use crate::ui;
 use session::{
-    Session, apply_chest_action, apply_playing_actions, exit_save, feet_center, handle_session_key,
-    new_session, refresh_workbench, session_from_loaded, tick_timers, update_session,
+    Session, advance_loading, apply_chest_action, apply_playing_actions, exit_save, feet_center,
+    finish_loading_if_ready, handle_session_key, new_session, refresh_workbench,
+    session_from_loaded, tick_timers, update_session,
 };
-
-/// Chunks générés et maillages envoyés au GPU par trame pendant le chargement initial.
-const LOAD_CHUNKS_PER_FRAME: usize = 3;
-const LOAD_MESHES_PER_FRAME: usize = 3;
+use streaming::{LOAD_MESHES_PER_FRAME, PLAY_MESHES_PER_FRAME};
 
 /// Options de lancement transmises par `main`.
 pub struct StartupOptions {
@@ -387,7 +385,11 @@ impl GameApp {
                     renderer.remove_chunk(pos);
                 }
                 if step.upload_meshes {
-                    upload_dirty_meshes(renderer, &mut session.world);
+                    upload_dirty_meshes_limited(
+                        renderer,
+                        &mut session.world,
+                        PLAY_MESHES_PER_FRAME,
+                    );
                 }
                 unlock_cursor = step.unlock_cursor;
             }
@@ -912,29 +914,16 @@ fn upload_dirty_meshes_limited(
     count
 }
 
-/// Avance d'un pas le chargement initial : quelques chunks générés et quelques maillages envoyés
-/// au GPU par trame. Quand la file est vide, vérifie la position du joueur et termine le chargement.
+/// Avance d'un pas le chargement initial : quelques chunks demandés/générés et quelques
+/// maillages envoyés au GPU par trame. Quand la file est vide, aucune requête n'est en vol et
+/// tous les maillages sont envoyés, vérifie la position du joueur et termine le chargement.
 fn loading_step(session: &mut Session, renderer: &mut Renderer) {
-    let center = feet_center(session.player.position);
-    let streamed = session
-        .world
-        .update_streaming(center, LOAD_CHUNKS_PER_FRAME);
+    let streamed = advance_loading(session);
     for pos in streamed.unloaded {
         renderer.remove_chunk(pos);
     }
     upload_dirty_meshes_limited(renderer, &mut session.world, LOAD_MESHES_PER_FRAME);
-    if session.world.is_streaming_idle() && !session.world.has_pending_meshes() {
-        let spawn = session.world.spawn_point();
-        // Si la position sauvegardée est bloquée dans le décor, repli sur le point de spawn.
-        if physics::collides(&session.player.aabb(), &|x, y, z| {
-            session.world.is_solid(x, y, z)
-        }) {
-            session.player.position = spawn;
-            session.player.velocity = Vec3::ZERO;
-        }
-        refresh_workbench(session);
-        session.loading = false;
-    }
+    finish_loading_if_ready(session);
 }
 
 /// Contour blanc fin autour d'un bloc visé (12 arêtes en volume).

@@ -12,9 +12,10 @@ use aube_engine::physics::{self, Aabb};
 use aube_engine::save::SaveManager;
 use aube_engine::voxel::block::Block;
 use aube_engine::voxel::chunk::ChunkPos;
-use aube_engine::world::World;
 use aube_engine::world::day_night::WorldClock;
+use aube_engine::world::{StreamingResult, World};
 
+use super::streaming::StreamingRuntime;
 use crate::audio::GameEvent;
 use crate::chests::Chests;
 use crate::crafting::RECIPES;
@@ -57,6 +58,8 @@ pub(super) struct MiningState {
 pub(super) struct Session {
     pub(super) dir_name: Option<String>,
     pub(super) world: World,
+    /// Pool de génération asynchrone et budgets de streaming de cette partie.
+    pub(super) streaming: StreamingRuntime,
     /// Horloge du monde : heure courante et durée de la journée (cycle jour/nuit).
     pub(super) clock: WorldClock,
     pub(super) player: Player,
@@ -92,9 +95,11 @@ impl Session {
         clock: WorldClock,
     ) -> Self {
         let creatures = Creatures::new(world.seed());
+        let streaming = StreamingRuntime::new(world.generator().clone());
         Self {
             dir_name,
             world,
+            streaming,
             clock,
             player,
             camera: ThirdPersonCamera::new(),
@@ -308,7 +313,7 @@ pub(super) fn update_session(
         }
 
         let center = feet_center(session.player.position);
-        let streamed = session.world.update_streaming(center, 3);
+        let streamed = session.streaming.update_playing(&mut session.world, center);
         step.unloaded = streamed.unloaded;
         // Déplacement, pose, casse, streaming et réapparition : on recalcule la proximité.
         refresh_workbench(session);
@@ -333,6 +338,30 @@ pub(super) fn update_session(
         step.unlock_cursor = true;
     }
     step
+}
+
+/// Avance le chargement initial d'une trame : demande des chunks au pool et applique ceux
+/// qui sont prêts. L'appelant retire les maillages déchargés et envoie les maillages prêts.
+pub(super) fn advance_loading(session: &mut Session) -> StreamingResult {
+    let center = feet_center(session.player.position);
+    session.streaming.update_loading(&mut session.world, center)
+}
+
+/// Termine le chargement initial quand la file est vide, aucune requête n'est en vol et tous
+/// les maillages sont envoyés. Vérifie la position du joueur et débloque la simulation.
+pub(super) fn finish_loading_if_ready(session: &mut Session) {
+    if session.world.is_streaming_idle() && !session.world.has_pending_meshes() {
+        let spawn = session.world.spawn_point();
+        // Si la position sauvegardée est bloquée dans le décor, repli sur le point de spawn.
+        if physics::collides(&session.player.aabb(), &|x, y, z| {
+            session.world.is_solid(x, y, z)
+        }) {
+            session.player.position = spawn;
+            session.player.velocity = Vec3::ZERO;
+        }
+        refresh_workbench(session);
+        session.loading = false;
+    }
 }
 
 /// Traite une touche de jeu (Échap, E, Entrée/Espace sur l'écran de mort).
@@ -903,6 +932,7 @@ pub(super) fn handle_interactions(
 
 #[cfg(test)]
 mod tests {
+    use super::super::streaming::LOAD_MESHES_PER_FRAME;
     use super::super::test_support::TempDir;
     use super::*;
     use crate::chests::{ChestState, loot_for_chest};
@@ -918,6 +948,8 @@ mod tests {
         world.update_streaming(center, usize::MAX);
         let player = Player::new(world.spawn_point());
         let mut session = Session::new(None, world, player, WorldClock::new(8.0, 900.0));
+        // Tests déterministes et rapides : streaming synchrone, sans pool de threads.
+        session.streaming = StreamingRuntime::synchronous();
         session.loading = false;
         refresh_workbench(&mut session);
         session
@@ -973,10 +1005,43 @@ mod tests {
     }
 
     #[test]
+    fn initial_loading_finishes_with_the_threaded_streamer() {
+        let mut session = new_session("test".to_string(), 2026, 2, 8.0, 900.0);
+        assert!(
+            session.streaming.is_async(),
+            "le pool de threads doit être actif pour ce test"
+        );
+        let started = std::time::Instant::now();
+        let mut frames = 0usize;
+        while session.loading {
+            let _ = advance_loading(&mut session);
+            let _ = session
+                .world
+                .take_dirty_meshes_limited(LOAD_MESHES_PER_FRAME);
+            finish_loading_if_ready(&mut session);
+            frames += 1;
+            assert!(
+                frames < 20_000 && started.elapsed() < std::time::Duration::from_secs(30),
+                "chargement bloqué après {frames} trames : {:?}",
+                session.world.stream_stats()
+            );
+            if session.loading {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        assert!(frames > 0);
+        assert!(session.input_locked());
+        assert!(session.world.is_streaming_idle());
+        assert!(!session.world.has_pending_meshes());
+        assert!(session.world.loaded_chunk_count() > 0);
+    }
+
+    #[test]
     fn session_starts_loading_and_ignores_gameplay_input_until_ready() {
         let world = World::new("test", 2026, 2);
         let player = Player::new(world.spawn_point());
         let mut session = Session::new(None, world, player, WorldClock::new(8.0, 900.0));
+        session.streaming = StreamingRuntime::synchronous();
         assert!(session.loading);
         assert!(
             !session.input_locked(),

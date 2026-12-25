@@ -2,6 +2,7 @@
 
 pub mod day_night;
 pub mod generator;
+pub mod stream;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -12,6 +13,7 @@ pub use generator::{
     SEA_LEVEL, SPAWN_X, SPAWN_Z, WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, WorldGen,
     is_supported_generator_version,
 };
+pub use stream::{ChunkStreamer, GeneratedChunk, StreamStats};
 
 use crate::voxel::block::{Block, BlockId, is_solid_id, is_water_id};
 use crate::voxel::chunk::{CHUNK_SIZE, Chunk, ChunkPos};
@@ -23,6 +25,28 @@ pub struct StreamingResult {
     pub loaded: Vec<ChunkPos>,
     /// Chunks déchargés (maillages GPU à libérer).
     pub unloaded: Vec<ChunkPos>,
+}
+
+/// Requêtes de génération à envoyer au pool pour une trame.
+#[derive(Debug)]
+pub struct StreamRequests {
+    /// Époque courante du streaming : les résultats d'une autre époque sont ignorés.
+    pub epoch: u64,
+    /// Chunks à faire générer (marqués en vol).
+    pub requests: Vec<ChunkPos>,
+    /// Chunks déchargés du monde (maillages GPU à libérer).
+    pub unloaded: Vec<ChunkPos>,
+}
+
+/// État de la file de streaming asynchrone d'un monde.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldStreamStats {
+    /// Chunks restant dans la file de candidats.
+    pub queued: usize,
+    /// Requêtes envoyées au pool et pas encore appliquées.
+    pub in_flight: usize,
+    /// Époque courante (change à chaque déplacement du centre ou du rayon).
+    pub epoch: u64,
 }
 
 /// Monde voxel en mémoire.
@@ -41,6 +65,10 @@ pub struct World {
     /// File des chunks restant à charger autour du dernier centre de streaming.
     stream_queue: VecDeque<ChunkPos>,
     stream_center: Option<ChunkPos>,
+    /// Requêtes asynchrones en vol pour l'époque courante.
+    stream_in_flight: HashSet<ChunkPos>,
+    /// Époque courante du streaming asynchrone (incrémentée à chaque reconstruction).
+    stream_epoch: u64,
     /// Nombre de reconstructions de la file de streaming (diagnostic et tests).
     stream_rebuilds: u64,
 }
@@ -71,6 +99,8 @@ impl World {
             empty_chunks: HashSet::new(),
             stream_queue: VecDeque::new(),
             stream_center: None,
+            stream_in_flight: HashSet::new(),
+            stream_epoch: 0,
             stream_rebuilds: 0,
         }
     }
@@ -257,7 +287,15 @@ impl World {
         if self.chunks.contains_key(&pos) || self.empty_chunks.contains(&pos) {
             return false;
         }
-        let mut chunk = self.generator.generate_chunk(pos);
+        let chunk = self.generator.generate_chunk(pos);
+        self.insert_generated_chunk(pos, chunk)
+    }
+
+    /// Applique les modifications du joueur à un chunk généré, puis l'insère dans le monde.
+    ///
+    /// Un chunk vide n'est pas stocké : il est mémorisé dans `empty_chunks`. Renvoie vrai si le
+    /// chunk a été inséré (et marqué à mailler).
+    fn insert_generated_chunk(&mut self, pos: ChunkPos, mut chunk: Chunk) -> bool {
         // Les modifications sont indexées par chunk : pas de parcours de toute la table.
         if let Some(modifications) = self.modifications_by_chunk.get(&pos) {
             for (&[lx, ly, lz], &id) in modifications {
@@ -287,52 +325,70 @@ impl World {
         true
     }
 
-    /// Charge les chunks proches de `center` (au plus `budget` par appel) et décharge les lointains.
-    ///
-    /// La file de candidats n'est reconstruite (tri compris) que lorsque le chunk central change
-    /// ou que le rayon de chargement est modifié : les appels suivants la consomment telle quelle.
-    pub fn update_streaming(&mut self, center: IVec3, budget: usize) -> StreamingResult {
+    /// Reconstruit la file si `center` change de chunk et renvoie les chunks déchargés.
+    fn refresh_stream_for_center(&mut self, center: IVec3) -> Vec<ChunkPos> {
         let center_chunk = ChunkPos::from_world(center.x, center.y, center.z).0;
+        if self.stream_center == Some(center_chunk) {
+            Vec::new()
+        } else {
+            self.rebuild_stream_queue(center_chunk)
+        }
+    }
+
+    /// Reconstruit la file de candidats autour de `center_chunk` et décharge les chunks lointains.
+    ///
+    /// Incrémente l'époque : les résultats asynchrones encore en vol pour l'ancien centre seront
+    /// ignorés. Renvoie la liste des chunks déchargés.
+    fn rebuild_stream_queue(&mut self, center_chunk: ChunkPos) -> Vec<ChunkPos> {
         let radius = self.chunk_radius;
         let unload_radius = radius + 1;
         let mut unloaded = Vec::new();
+        self.stream_center = Some(center_chunk);
+        self.stream_epoch = self.stream_epoch.wrapping_add(1);
+        self.stream_in_flight.clear();
+        self.stream_rebuilds += 1;
 
-        if self.stream_center != Some(center_chunk) {
-            self.stream_center = Some(center_chunk);
-            self.stream_rebuilds += 1;
-
-            self.chunks.retain(|pos, _| {
-                if pos.horizontal_distance_sq(center_chunk) > unload_radius * unload_radius {
-                    unloaded.push(*pos);
-                    false
-                } else {
-                    true
-                }
-            });
-            if !unloaded.is_empty() {
-                let chunks = &self.chunks;
-                self.dirty_meshes.retain(|pos| chunks.contains_key(pos));
+        self.chunks.retain(|pos, _| {
+            if pos.horizontal_distance_sq(center_chunk) > unload_radius * unload_radius {
+                unloaded.push(*pos);
+                false
+            } else {
+                true
             }
-
-            // Priorité : d'abord la colonne la plus proche, puis la hauteur la plus proche du joueur.
-            let mut candidates: Vec<((i32, i32, ChunkPos), ChunkPos)> = Vec::new();
-            for dz in -radius..=radius {
-                for dx in -radius..=radius {
-                    let distance_sq = dx * dx + dz * dz;
-                    if distance_sq > radius * radius {
-                        continue;
-                    }
-                    for cy in 0..WORLD_HEIGHT_CHUNKS {
-                        let pos = ChunkPos::new(center_chunk.x + dx, cy, center_chunk.z + dz);
-                        if !self.chunks.contains_key(&pos) && !self.empty_chunks.contains(&pos) {
-                            candidates.push(((distance_sq, (cy - center_chunk.y).abs(), pos), pos));
-                        }
-                    }
-                }
-            }
-            candidates.sort_unstable_by_key(|(priority, _)| *priority);
-            self.stream_queue = candidates.into_iter().map(|(_, pos)| pos).collect();
+        });
+        if !unloaded.is_empty() {
+            let chunks = &self.chunks;
+            self.dirty_meshes.retain(|pos| chunks.contains_key(pos));
         }
+
+        // Priorité : d'abord la colonne la plus proche, puis la hauteur la plus proche du joueur.
+        let mut candidates: Vec<((i32, i32, ChunkPos), ChunkPos)> = Vec::new();
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let distance_sq = dx * dx + dz * dz;
+                if distance_sq > radius * radius {
+                    continue;
+                }
+                for cy in 0..WORLD_HEIGHT_CHUNKS {
+                    let pos = ChunkPos::new(center_chunk.x + dx, cy, center_chunk.z + dz);
+                    if !self.chunks.contains_key(&pos) && !self.empty_chunks.contains(&pos) {
+                        candidates.push(((distance_sq, (cy - center_chunk.y).abs(), pos), pos));
+                    }
+                }
+            }
+        }
+        candidates.sort_unstable_by_key(|(priority, _)| *priority);
+        self.stream_queue = candidates.into_iter().map(|(_, pos)| pos).collect();
+        unloaded
+    }
+
+    /// Charge les chunks proches de `center` (au plus `budget` par appel) et décharge les lointains.
+    ///
+    /// Version synchrone, utilisée pour le repli, le décor du menu et les tests. La file de
+    /// candidats n'est reconstruite (tri compris) que lorsque le chunk central change ou que le
+    /// rayon de chargement est modifié.
+    pub fn update_streaming(&mut self, center: IVec3, budget: usize) -> StreamingResult {
+        let unloaded = self.refresh_stream_for_center(center);
 
         let mut loaded = Vec::new();
         let mut attempts = 0;
@@ -349,9 +405,71 @@ impl World {
         StreamingResult { loaded, unloaded }
     }
 
-    /// Vrai quand tous les chunks du rayon autour du dernier centre ont été traités.
+    /// Prépare une passe de streaming asynchrone : déchargements, reconstruction de la file si
+    /// le centre change, et jusqu'à `budget` requêtes marquées en vol.
+    ///
+    /// Les positions demandées ne sont jamais déjà chargées, déjà en vol ou hors rayon.
+    pub fn take_stream_requests(&mut self, center: IVec3, budget: usize) -> StreamRequests {
+        let unloaded = self.refresh_stream_for_center(center);
+
+        let mut requests = Vec::new();
+        while requests.len() < budget {
+            let Some(pos) = self.stream_queue.pop_front() else {
+                break;
+            };
+            // Un chunk de la file peut avoir été chargé entre-temps (bloc posé, résultat direct).
+            if self.chunks.contains_key(&pos) || self.empty_chunks.contains(&pos) {
+                continue;
+            }
+            self.stream_in_flight.insert(pos);
+            requests.push(pos);
+        }
+        StreamRequests {
+            epoch: self.stream_epoch,
+            requests,
+            unloaded,
+        }
+    }
+
+    /// Applique un chunk généré par le pool.
+    ///
+    /// Renvoie faux et ignore le résultat si l'époque ne correspond plus, si le chunk est hors
+    /// du rayon courant ou s'il a déjà été chargé. Les modifications du joueur sont réappliquées
+    /// avant l'insertion ; un chunk vide est mémorisé sans être stocké. Renvoie vrai si le chunk
+    /// a été inséré dans le monde (et marqué à mailler).
+    pub fn accept_generated(&mut self, epoch: u64, pos: ChunkPos, chunk: Chunk) -> bool {
+        if epoch != self.stream_epoch {
+            return false;
+        }
+        let Some(center) = self.stream_center else {
+            return false;
+        };
+        let radius = self.chunk_radius;
+        if pos.y < 0
+            || pos.y >= WORLD_HEIGHT_CHUNKS
+            || pos.horizontal_distance_sq(center) > radius * radius
+        {
+            return false;
+        }
+        self.stream_in_flight.remove(&pos);
+        if self.chunks.contains_key(&pos) || self.empty_chunks.contains(&pos) {
+            return false;
+        }
+        self.insert_generated_chunk(pos, chunk)
+    }
+
+    /// État de la file de streaming asynchrone (file restante, requêtes en vol, époque).
+    pub fn stream_stats(&self) -> WorldStreamStats {
+        WorldStreamStats {
+            queued: self.stream_queue.len(),
+            in_flight: self.stream_in_flight.len(),
+            epoch: self.stream_epoch,
+        }
+    }
+
+    /// Vrai quand tous les chunks du rayon ont été générés et appliqués (aucune requête en vol).
     pub fn is_streaming_idle(&self) -> bool {
-        self.stream_queue.is_empty()
+        self.stream_queue.is_empty() && self.stream_in_flight.is_empty()
     }
 
     /// Vrai si des maillages de chunks restent à reconstruire.
@@ -401,9 +519,11 @@ impl World {
     /// Change le rayon de chargement ; les chunks hors du nouveau rayon seront déchargés.
     pub fn set_chunk_radius(&mut self, chunk_radius: i32) {
         self.chunk_radius = chunk_radius.clamp(2, 16);
-        // Le rayon a changé : la file de streaming sera reconstruite au prochain appel.
+        // Le rayon a changé : la file sera reconstruite et les anciens résultats ignorés.
         self.stream_center = None;
         self.stream_queue.clear();
+        self.stream_in_flight.clear();
+        self.stream_epoch = self.stream_epoch.wrapping_add(1);
     }
 }
 
@@ -737,5 +857,150 @@ mod tests {
 
         let fresh = loaded_world(2);
         assert_ne!(fresh.get_block(x, y, z), Block::Air.id());
+    }
+
+    #[test]
+    fn async_streaming_requests_are_prioritised_unique_and_converge() {
+        let mut world = World::new("test", 2026, 2);
+        let spawn = world.spawn_point();
+        let center = IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32);
+
+        let first = world.take_stream_requests(center, 3);
+        assert_eq!(first.requests.len(), 3);
+        assert!(first.unloaded.is_empty());
+        let stats = world.stream_stats();
+        assert_eq!(stats.queued + stats.in_flight, world.stream_queue.len() + 3);
+        assert_eq!(stats.in_flight, 3);
+        assert_eq!(stats.epoch, first.epoch);
+
+        // Deuxième passe sans accepter : aucune requête en double.
+        let second = world.take_stream_requests(center, 3);
+        assert_eq!(second.epoch, first.epoch);
+        assert_eq!(second.requests.len(), 3);
+        for pos in &second.requests {
+            assert!(!first.requests.contains(pos), "requête dupliquée : {pos:?}");
+        }
+        assert_eq!(world.stream_stats().in_flight, 6);
+
+        let epoch = first.epoch;
+        let mut pending: Vec<ChunkPos> =
+            first.requests.into_iter().chain(second.requests).collect();
+        pending.reverse();
+        let mut loaded = 0usize;
+        loop {
+            if pending.is_empty() {
+                let requests = world.take_stream_requests(center, 5);
+                assert_eq!(requests.epoch, epoch);
+                pending = requests.requests;
+                if pending.is_empty() {
+                    assert!(
+                        world.is_streaming_idle(),
+                        "stats : {:?}",
+                        world.stream_stats()
+                    );
+                    break;
+                }
+                pending.reverse();
+            }
+            let pos = pending.pop().expect("position en attente");
+            let chunk = world.generator().generate_chunk(pos);
+            if world.accept_generated(epoch, pos, chunk) {
+                loaded += 1;
+            }
+        }
+
+        let mut sync = World::new("test", 2026, 2);
+        sync.update_streaming(center, usize::MAX);
+        assert_eq!(loaded, sync.loaded_chunk_count());
+        assert_eq!(world.loaded_chunk_count(), sync.loaded_chunk_count());
+        assert_eq!(world.stream_stats().in_flight, 0);
+        assert_eq!(world.stream_stats().queued, 0);
+        assert!(world.has_pending_meshes());
+    }
+
+    #[test]
+    fn stale_epoch_and_out_of_radius_results_are_ignored() {
+        let mut world = World::new("test", 2026, 3);
+        let spawn = world.spawn_point();
+        let center = IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32);
+        let old = world.take_stream_requests(center, 1);
+        let old_epoch = old.epoch;
+        let old_pos = old.requests[0];
+
+        // Déplacement d'un seul chunk : l'ancienne position reste dans le rayon, mais l'époque
+        // change et son résultat doit être ignoré.
+        let moved = center + IVec3::new(16, 0, 0);
+        let fresh = world.take_stream_requests(moved, 1);
+        assert_ne!(fresh.epoch, old_epoch);
+        assert!(
+            old_pos.horizontal_distance_sq(ChunkPos::from_world(moved.x, moved.y, moved.z).0) <= 9,
+            "l'ancienne position doit rester dans le rayon pour tester l'époque"
+        );
+        let old_chunk = world.generator().generate_chunk(old_pos);
+        assert!(
+            !world.accept_generated(old_epoch, old_pos, old_chunk),
+            "résultat d'une ancienne époque accepté"
+        );
+        assert!(!world.is_chunk_loaded(old_pos));
+
+        // Chunk hors du rayon courant, même avec la bonne époque.
+        let far = ChunkPos::new(
+            fresh.requests[0].x + 50,
+            fresh.requests[0].y,
+            fresh.requests[0].z,
+        );
+        let far_chunk = world.generator().generate_chunk(far);
+        assert!(!world.accept_generated(fresh.epoch, far, far_chunk));
+        assert!(!world.is_chunk_loaded(far));
+
+        // Le résultat de la nouvelle époque est bien accepté (chunk vide ou inséré).
+        let current = fresh.requests[0];
+        let current_chunk = world.generator().generate_chunk(current);
+        let accepted = world.accept_generated(fresh.epoch, current, current_chunk);
+        assert_eq!(accepted, world.is_chunk_loaded(current));
+    }
+
+    #[test]
+    fn accept_generated_applies_modifications_and_handles_empty_chunks() {
+        let probe = World::new("test", 2026, 2);
+        let spawn = probe.spawn_point();
+        let center = IVec3::new(spawn.x as i32, spawn.y as i32, spawn.z as i32);
+        let target = IVec3::new(spawn.x as i32, spawn.y as i32 - 1, spawn.z as i32);
+        let target_chunk = ChunkPos::from_world(target.x, target.y, target.z).0;
+        let modifications = vec![(target, Block::Planks.id())];
+        let mut world = World::restore("test", 2026, 2, modifications);
+
+        let requests = world.take_stream_requests(center, usize::MAX);
+        let epoch = requests.epoch;
+        assert!(requests.requests.contains(&target_chunk));
+        let generated = world.generator().generate_chunk(target_chunk);
+        assert!(world.accept_generated(epoch, target_chunk, generated));
+        assert_eq!(
+            world.get_block(target.x, target.y, target.z),
+            Block::Planks.id()
+        );
+
+        // Chunk vide : mémorisé, non stocké, et retiré des requêtes en vol.
+        let empty_pos = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+            .flat_map(|(dx, dz)| {
+                (0..WORLD_HEIGHT_CHUNKS)
+                    .map(move |cy| ChunkPos::new(target_chunk.x + dx, cy, target_chunk.z + dz))
+            })
+            .find(|pos| world.generator().generate_chunk(*pos).is_empty())
+            .expect("un chunk vide autour du spawn");
+        let empty_requests = world.take_stream_requests(center, usize::MAX);
+        let empty_epoch = empty_requests.epoch;
+        let in_flight_before = world.stream_stats().in_flight;
+        let empty_chunk = world.generator().generate_chunk(empty_pos);
+        assert!(!world.accept_generated(empty_epoch, empty_pos, empty_chunk));
+        assert!(!world.is_chunk_loaded(empty_pos));
+        assert!(
+            world.stream_stats().in_flight < in_flight_before,
+            "la requête vide doit libérer sa place en vol"
+        );
+        // Un second résultat pour le même chunk vide est ignoré sans erreur.
+        let empty_again = world.generator().generate_chunk(empty_pos);
+        assert!(!world.accept_generated(empty_epoch, empty_pos, empty_again));
     }
 }
