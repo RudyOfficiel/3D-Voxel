@@ -13,7 +13,7 @@ use aube_engine::save::SaveManager;
 use aube_engine::voxel::block::Block;
 use aube_engine::voxel::chunk::ChunkPos;
 use aube_engine::world::day_night::WorldClock;
-use aube_engine::world::{StreamingResult, World};
+use aube_engine::world::{StreamingResult, WORLD_HEIGHT_CHUNKS, World};
 
 use super::streaming::StreamingRuntime;
 use crate::audio::GameEvent;
@@ -142,6 +142,41 @@ impl Session {
     /// Retire et renvoie les événements accumulés depuis le dernier appel.
     pub(super) fn take_events(&mut self) -> Vec<GameEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Progression du chargement initial, entre 0 et 1.
+    ///
+    /// Le streaming des chunks compte pour 85 % et le maillage final pour 15 %. La file
+    /// contient toutes les colonnes du rayon, sur toute la hauteur du monde ; les chunks
+    /// vides sont retirés de la file comme les autres, la proportion reste donc juste.
+    pub(super) fn loading_progress(&self) -> f32 {
+        if !self.loading {
+            return 1.0;
+        }
+        let stats = self.world.stream_stats();
+        let remaining = stats.queued + stats.in_flight;
+        let pending_meshes = self.world.pending_mesh_count();
+        if remaining == 0 && pending_meshes == 0 {
+            return 1.0;
+        }
+        let radius = self.world.chunk_radius();
+        let mut columns = 0usize;
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if dx * dx + dz * dz <= radius * radius {
+                    columns += 1;
+                }
+            }
+        }
+        let total = (columns * WORLD_HEIGHT_CHUNKS as usize).max(1) as f32;
+        let generated = (1.0 - remaining as f32 / total).clamp(0.0, 1.0);
+        let mesh_done = (1.0 - pending_meshes as f32 / total).clamp(0.0, 1.0);
+        let mesh_weight = if remaining == 0 {
+            mesh_done * 0.15
+        } else {
+            0.0
+        };
+        (generated * 0.85 + mesh_weight).clamp(0.0, 1.0)
     }
 }
 
@@ -427,6 +462,8 @@ pub(super) struct PlayingOutcome {
     pub(super) to_menu: bool,
     /// Recette fabriquée avec succès cette trame.
     pub(super) crafted: Option<usize>,
+    /// Nombre de fabrications enchaînées pour cette recette (au moins 1 si `crafted`).
+    pub(super) crafted_times: u32,
 }
 
 /// Applique les actions d'interface demandées pendant une partie.
@@ -457,26 +494,37 @@ pub(super) fn apply_playing_actions(
         // La sauvegarde unique est faite par `save_on_exit` juste avant la sortie.
         outcome.exit = true;
     }
-    if let Some(index) = inventory.craft {
-        if let Some(recipe) = RECIPES.get(index) {
+    if let Some(index) = inventory.craft
+        && let Some(recipe) = RECIPES.get(index)
+    {
+        let times = inventory.amount.max(1);
+        let mut done = 0u32;
+        for _ in 0..times {
             if recipe.craft(&mut session.player.inventory, session.near_workbench) {
-                outcome.crafted = Some(index);
+                done += 1;
+            } else {
+                break;
             }
+        }
+        if done > 0 {
+            outcome.crafted = Some(index);
+            outcome.crafted_times = done;
         }
     }
     if inventory.close && !outcome.exit && !outcome.to_menu {
         session.inventory_open = false;
         outcome.lock_cursor = Some(true);
     }
-    if let Some(index) = outcome.crafted {
-        if let Some(recipe) = RECIPES.get(index) {
-            session.set_toast(format!(
-                "Fabriqué : {} ×{}",
-                recipe.output.item.display_name(),
-                recipe.output.count
-            ));
-            session.push_event(GameEvent::Craft);
-        }
+    if let Some(index) = outcome.crafted
+        && let Some(recipe) = RECIPES.get(index)
+    {
+        let total = recipe.output.count * outcome.crafted_times.max(1);
+        session.set_toast(format!(
+            "Fabriqué : {} ×{}",
+            recipe.output.item.display_name(),
+            total
+        ));
+        session.push_event(GameEvent::Craft);
     }
     outcome
 }
@@ -957,6 +1005,19 @@ mod tests {
         session.loading = false;
         refresh_workbench(&mut session);
         session
+    }
+
+    #[test]
+    fn loading_progress_reaches_full_when_queue_and_meshes_are_empty() {
+        let mut session = test_session();
+        assert_eq!(session.loading_progress(), 1.0, "partie chargée : 100 %");
+        let _ = session.world.take_dirty_meshes_limited(usize::MAX);
+        session.loading = true;
+        assert_eq!(
+            session.loading_progress(),
+            1.0,
+            "file vide et maillages pris : 100 %, pas de retour à zéro"
+        );
     }
 
     #[test]
@@ -1606,8 +1667,29 @@ mod tests {
         assert!(session.take_events().contains(&GameEvent::Craft));
         assert_eq!(session.player.inventory.count_item(ItemId::Planks), 4);
         assert_eq!(session.player.inventory.count_item(ItemId::Log), 1);
+        assert_eq!(out.crafted_times, 1);
         let (toast, _) = session.toast.as_ref().expect("message de fabrication");
         assert!(toast.contains("Planches ×4"), "message : {toast}");
+
+        // Fabrication par lot : 4 demandées, 3 possibles avec 3 bûches.
+        session.player.inventory.add_item(ItemId::Log, 2);
+        let out = apply_playing_actions(
+            &mut session,
+            &default_death,
+            &default_pause,
+            &InventoryAction {
+                craft: Some(0),
+                amount: 4,
+                ..Default::default()
+            },
+            &saves,
+        );
+        assert_eq!(out.crafted, Some(0));
+        assert_eq!(out.crafted_times, 3);
+        assert_eq!(session.player.inventory.count_item(ItemId::Planks), 16);
+        assert_eq!(session.player.inventory.count_item(ItemId::Log), 0);
+        let (toast, _) = session.toast.as_ref().expect("message de lot");
+        assert!(toast.contains("Planches ×12"), "message : {toast}");
 
         // Fabrication impossible (établi requis, joueur loin) : rien n'est fabriqué.
         let out = apply_playing_actions(

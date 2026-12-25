@@ -57,7 +57,9 @@ pub struct StartupOptions {
 enum Screen {
     MainMenu,
     Worlds,
+    NewWorld,
     Settings,
+    Statistics,
     Playing,
 }
 
@@ -83,6 +85,12 @@ pub struct GameApp {
     worlds_message: Option<String>,
     pending_delete: Option<String>,
     settings_message: Option<String>,
+    /// Réglages en cours de saisie dans l'écran de création de monde.
+    world_creation: ui::WorldCreation,
+    /// Écran vers lequel revenir avec Échap depuis la création de monde.
+    new_world_parent: Screen,
+    /// Sélection et fil d'Ariane du carnet de recettes de l'établi.
+    workshop: ui::WorkshopState,
     /// Vrai quand l'écran de paramètres est ouvert par-dessus la pause.
     ingame_settings: bool,
     cursor_locked: bool,
@@ -98,6 +106,7 @@ impl GameApp {
         let saves = SaveManager::new(&options.saves_dir);
         let worlds = saves.list_worlds();
         let audio = AudioDirector::new(config.audio.clone());
+        let world_creation = ui::WorldCreation::fresh(0, &config);
         Self {
             config,
             config_path: options.config_path,
@@ -118,6 +127,9 @@ impl GameApp {
             worlds_message: None,
             pending_delete: None,
             settings_message: None,
+            world_creation,
+            new_world_parent: Screen::MainMenu,
+            workshop: ui::WorkshopState::default(),
             ingame_settings: false,
             cursor_locked: false,
             show_debug: false,
@@ -137,6 +149,20 @@ impl GameApp {
             self.config.world.day_length_seconds,
         );
         self.begin_session(session);
+    }
+
+    /// Applique les réglages choisis dans l'écran de création, les enregistre, puis démarre
+    /// le nouveau monde.
+    fn create_world_from_setup(&mut self, setup: &ui::WorldSetup) {
+        self.config.world.start_hour = setup.start_hour;
+        self.config.world.day_length_seconds = setup.day_length_seconds;
+        self.config.graphics.render_distance = setup.render_distance;
+        self.config.sanitize();
+        self.apply_config_change();
+        if let Err(err) = self.config.save(&self.config_path) {
+            log::warn!("enregistrement des réglages du nouveau monde impossible : {err}");
+        }
+        self.start_new_game(setup.name.clone(), setup.seed);
     }
 
     /// Charge une partie existante depuis son dossier de sauvegarde.
@@ -169,6 +195,7 @@ impl GameApp {
         self.pending_delete = None;
         self.settings_message = None;
         self.ingame_settings = false;
+        self.workshop = ui::WorkshopState::default();
         self.reset_debug_state();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.clear_chunks();
@@ -281,6 +308,22 @@ impl GameApp {
         self.input.clear();
     }
 
+    /// Ouvre l'écran de création de monde avec des réglages neufs, en mémorisant l'écran
+    /// vers lequel revenir avec Échap.
+    fn open_new_world(&mut self, parent: Screen) {
+        self.world_creation = ui::WorldCreation::fresh(random_seed(), &self.config);
+        self.new_world_parent = parent;
+        self.screen = Screen::NewWorld;
+        self.input.clear();
+    }
+
+    /// Ouvre l'écran de statistiques depuis le menu principal.
+    fn open_statistics(&mut self) {
+        self.worlds = self.saves.list_worlds();
+        self.screen = Screen::Statistics;
+        self.input.clear();
+    }
+
     /// Supprime un monde de sauvegarde et rafraîchit la liste.
     fn delete_world(&mut self, dir_name: &str) {
         match self.saves.delete_world(dir_name) {
@@ -349,8 +392,18 @@ impl GameApp {
                     self.input.clear();
                     return;
                 }
+                Screen::NewWorld => {
+                    self.screen = self.new_world_parent;
+                    self.input.clear();
+                    return;
+                }
                 Screen::Settings => {
                     self.close_settings();
+                    return;
+                }
+                Screen::Statistics => {
+                    self.screen = Screen::MainMenu;
+                    self.input.clear();
                     return;
                 }
                 Screen::MainMenu | Screen::Playing => {}
@@ -508,14 +561,14 @@ impl GameApp {
         } else {
             let (eye, target) = menu_camera(self.menu_world.as_ref(), elapsed);
             let projection = Camera::new(aspect, fov);
-            // Décor du menu : fin de matinée ensoleillée, brume douce.
-            let sky = sky_at(10.5);
+            // Décor du menu : crépuscule doré, brume douce sur les reliefs.
+            let sky = sky_at(17.8);
             camera_frame = CameraFrame {
                 view_proj: projection.view_projection(eye, target),
                 eye,
                 sky,
-                fog_start: 38.0,
-                fog_end: 86.0,
+                fog_start: 24.0,
+                fog_end: 64.0,
             };
         }
 
@@ -534,6 +587,8 @@ impl GameApp {
         let mut session_opt = self.session.take();
         let mut menu_action = ui::MenuAction::default();
         let mut worlds_action = ui::WorldsAction::default();
+        let mut new_world_action = ui::NewWorldAction::default();
+        let mut statistics_action = ui::StatisticsAction::default();
         let mut settings_action = ui::SettingsAction::default();
         let mut pause_action = ui::PauseAction::default();
         let mut inventory_action = ui::InventoryAction::default();
@@ -547,6 +602,8 @@ impl GameApp {
             let worlds_message = self.worlds_message.as_deref();
             let pending_delete = &mut self.pending_delete;
             let config = &mut self.config;
+            let world_creation = &mut self.world_creation;
+            let workshop = &mut self.workshop;
             let settings_message = self.settings_message.as_deref();
             let version = env!("CARGO_PKG_VERSION");
             egui_host.run(window.as_ref(), |ctx| match screen {
@@ -556,8 +613,14 @@ impl GameApp {
                 Screen::Worlds => {
                     worlds_action = ui::worlds_menu(ctx, saves, pending_delete, worlds_message);
                 }
+                Screen::NewWorld => {
+                    new_world_action = ui::new_world_screen(ctx, world_creation, None);
+                }
                 Screen::Settings => {
                     settings_action = ui::settings_screen(ctx, config, settings_message);
+                }
+                Screen::Statistics => {
+                    statistics_action = ui::statistics_screen(ctx, saves, version);
                 }
                 Screen::Playing => {
                     if let Some(session) = session_opt.as_mut() {
@@ -584,10 +647,24 @@ impl GameApp {
                             clock: &clock_text,
                             period: session.clock.period_label(),
                         };
-                        ui::hud(ctx, atlas_ui, &session.player, &info);
                         if session.loading {
-                            ui::loading_notice(ctx);
+                            ui::loading_screen(
+                                ctx,
+                                session.world.name(),
+                                session.world.seed(),
+                                session.loading_progress(),
+                            );
+                        } else if !session.player.is_dead()
+                            && !session.inventory_open
+                            && session.open_chest.is_none()
+                        {
+                            // Les fenêtres d'établi et de coffre occupent l'écran : le HUD s'efface.
+                            ui::hud(ctx, atlas_ui, &session.player, &info);
+                        }
+                        if session.loading {
+                            // L'écran de chargement plein écran remplace le HUD.
                         } else if session.player.is_dead() {
+                            // L'écran de mort recouvre tout : le HUD s'efface.
                             death_action = ui::death_screen(ctx, session.drops.len());
                         } else if session.paused {
                             if ingame_settings {
@@ -618,6 +695,7 @@ impl GameApp {
                                 atlas_ui,
                                 &mut session.player.inventory,
                                 session.near_workbench,
+                                workshop,
                             );
                         }
                         if show_debug {
@@ -669,15 +747,14 @@ impl GameApp {
         let mut scene_changed = false;
         match screen {
             Screen::MainMenu => {
-                if menu_action.start_new {
-                    let seed = random_seed();
-                    let name = format!("Astralith {seed}");
-                    self.start_new_game(name, seed);
-                    scene_changed = true;
-                } else if menu_action.open_worlds {
+                if menu_action.open_worlds {
                     self.open_worlds();
+                } else if menu_action.new_world {
+                    self.open_new_world(Screen::MainMenu);
                 } else if menu_action.open_settings {
                     self.open_settings();
+                } else if menu_action.open_statistics {
+                    self.open_statistics();
                 } else if menu_action.quit {
                     self.save_on_exit();
                     if let Some(renderer) = self.renderer.as_mut() {
@@ -694,11 +771,24 @@ impl GameApp {
                     scene_changed = self.session.is_some();
                 } else if let Some(dir) = worlds_action.delete {
                     self.delete_world(&dir);
+                } else if worlds_action.new_world {
+                    self.open_new_world(Screen::Worlds);
                 } else if worlds_action.back {
                     self.pending_delete = None;
                     self.worlds_message = None;
                     self.screen = Screen::MainMenu;
                     self.input.clear();
+                }
+            }
+            Screen::NewWorld => {
+                if new_world_action.reroll {
+                    self.world_creation.reroll(random_seed());
+                } else if new_world_action.back {
+                    self.screen = self.new_world_parent;
+                    self.input.clear();
+                } else if let Some(setup) = new_world_action.create.take() {
+                    self.create_world_from_setup(&setup);
+                    scene_changed = true;
                 }
             }
             Screen::Settings => {
@@ -707,6 +797,12 @@ impl GameApp {
                 }
                 if settings_action.back {
                     self.close_settings();
+                }
+            }
+            Screen::Statistics => {
+                if statistics_action.back {
+                    self.screen = Screen::MainMenu;
+                    self.input.clear();
                 }
             }
             Screen::Playing => {
@@ -961,9 +1057,9 @@ fn random_seed() -> u64 {
     mix64(nanos ^ 0xA0BE_1A4D) & 0x7FFF_FFFF
 }
 
-/// Monde décoratif du menu : petit îlot forestier fixe, entièrement chargé.
+/// Monde décoratif du menu : petit territoire fixe, entièrement chargé.
 fn build_menu_world() -> World {
-    let mut world = World::new("Astralith", 2026, 3);
+    let mut world = World::new("Astralith", 2026, 4);
     let spawn = world.spawn_point();
     world.update_streaming(feet_center(spawn), usize::MAX);
     world
@@ -975,14 +1071,14 @@ fn menu_camera(world: Option<&World>, elapsed: f32) -> (Vec3, Vec3) {
         return (Vec3::new(8.5, 54.0, 8.5), Vec3::new(8.5, 40.0, 0.0));
     };
     let spawn = world.spawn_point();
-    let angle = elapsed * 0.05 + 0.9;
+    let angle = elapsed * 0.035 + 0.72;
     let eye = spawn
         + Vec3::new(
-            angle.cos() * 14.0,
-            8.5 + (elapsed * 0.17).sin() * 0.5,
-            angle.sin() * 14.0,
+            angle.cos() * 27.0,
+            17.5 + (elapsed * 0.17).sin() * 0.6,
+            angle.sin() * 27.0,
         );
-    (eye, spawn + Vec3::new(0.0, 1.5, 0.0))
+    (eye, spawn + Vec3::new(0.0, 4.2, 0.0))
 }
 
 /// Durées mesurées pour le streaming, le maillage CPU et l'envoi GPU d'une trame (ms).
@@ -1268,5 +1364,84 @@ mod tests {
             "message : {:?}",
             app.worlds_message
         );
+    }
+
+    #[test]
+    fn new_world_screen_navigation_and_creation_apply_the_chosen_settings() {
+        let temp = TempDir::new("newworld");
+        let config_path = temp.0.join("aube_config.toml");
+        let saves_dir = temp.0.join("saves");
+        let mut app = GameApp::new(StartupOptions {
+            config_path: config_path.clone(),
+            saves_dir,
+            auto_world: None,
+            auto_seed: None,
+        });
+        assert_eq!(app.screen, Screen::MainMenu);
+
+        // Depuis le menu, « Nouveau monde » ouvre l'écran de réglages ; Échap revient au menu.
+        app.open_new_world(Screen::MainMenu);
+        assert_eq!(app.screen, Screen::NewWorld);
+        assert_eq!(
+            app.world_creation.setup().map(|setup| setup.seed),
+            Some(app.world_creation.seed().unwrap())
+        );
+        app.handle_key(KeyCode::Escape);
+        assert_eq!(app.screen, Screen::MainMenu);
+
+        // Depuis la liste des mondes, Échap revient à la liste.
+        app.open_worlds();
+        app.open_new_world(Screen::Worlds);
+        assert_eq!(app.screen, Screen::NewWorld);
+        app.handle_key(KeyCode::Escape);
+        assert_eq!(app.screen, Screen::Worlds);
+
+        // Les statistiques s'ouvrent et se ferment avec Échap.
+        app.open_statistics();
+        assert_eq!(app.screen, Screen::Statistics);
+        app.handle_key(KeyCode::Escape);
+        assert_eq!(app.screen, Screen::MainMenu);
+
+        // Création avec des réglages personnalisés : ils sont appliqués au monde et enregistrés.
+        app.open_new_world(Screen::MainMenu);
+        app.world_creation.name = "Royaume de l'Aube".to_string();
+        app.world_creation.seed_text = "777".to_string();
+        app.world_creation.start_hour = 18.0;
+        app.world_creation.day_length_seconds = 1800.0;
+        app.world_creation.render_distance = 4;
+        let setup = app.world_creation.setup().expect("réglages valides");
+        app.create_world_from_setup(&setup);
+        assert_eq!(app.screen, Screen::Playing);
+        let session = app.session.as_ref().expect("session créée");
+        assert!(session.loading);
+        assert_eq!(session.world.name(), "Royaume de l'Aube");
+        assert_eq!(session.world.seed(), 777);
+        assert_eq!(session.world.chunk_radius(), 4);
+        assert_eq!(session.clock.day_length(), 1800.0);
+        assert!((session.clock.hour() - 18.0).abs() < 1e-4);
+        let saved = GameConfig::load(&config_path).unwrap();
+        assert_eq!(saved.world.start_hour, 18.0);
+        assert_eq!(saved.world.day_length_seconds, 1800.0);
+        assert_eq!(saved.graphics.render_distance, 4);
+    }
+
+    #[test]
+    fn opening_new_world_replaces_previous_draft_with_fresh_defaults() {
+        let temp = TempDir::new("freshdraft");
+        let mut app = GameApp::new(StartupOptions {
+            config_path: temp.0.join("aube_config.toml"),
+            saves_dir: temp.0.join("saves"),
+            auto_world: None,
+            auto_seed: None,
+        });
+        app.open_new_world(Screen::MainMenu);
+        app.world_creation.name = "Brouillon".to_string();
+        app.world_creation.name_custom = true;
+        app.world_creation.start_hour = 2.0;
+        app.open_new_world(Screen::MainMenu);
+        assert_ne!(app.world_creation.name, "Brouillon");
+        assert!(!app.world_creation.name_custom);
+        assert_eq!(app.world_creation.start_hour, app.config.world.start_hour);
+        assert!(app.world_creation.setup().is_some());
     }
 }
