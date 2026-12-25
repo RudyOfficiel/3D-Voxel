@@ -4,11 +4,14 @@
 les mondes ouverts et les environnements destructibles. **Astralith** est le premier jeu construit sur ce
 moteur : un jeu d'exploration, de survie et de construction en 3D, jouable à la troisième personne.
 
-Le projet est un prototype jeune mais réel : monde procédural, chunks 16×16×16, caméra troisième personne,
-personnage animé, minage et construction de blocs, inventaire, artisanat, créatures, élevage, survie
-(faim, énergie, nourriture), cycle jour/nuit, audio, menus de paramètres et de mondes, sauvegarde.
+Le projet est un prototype jeune mais réel : monde procédural par biomes (forêt, clairière, collines,
+montagnes, désert), plages, mer, rivières et lacs, eau transparente et nage, grottes 3D et minerais,
+structures (ruines, camps, villages) avec coffres et butin, génération asynchrone sur threads, chunks
+16×16×16, caméra troisième personne, personnage animé, minage et construction de blocs, inventaire,
+artisanat, créatures, élevage, survie (faim, énergie, nourriture), cycle jour/nuit, audio, menus de
+paramètres et de mondes, sauvegarde, HUD debug (F3).
 
-> État : `v0.2.0` — « Fondations de survie ». Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
+> État : `v0.3.0` — « Monde plus riche ». Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
 
 ## Prérequis (Windows)
 
@@ -70,9 +73,10 @@ le terminal qui lance le jeu (cmd ou PowerShell). Un double-clic n'ouvre que la 
 | Regarder autour du personnage | Souris |
 | Zoomer / dézoomer la caméra | Molette |
 | Courir | `Maj` |
-| Sauter | `Espace` |
+| Sauter | `Espace` (maintenir dans l'eau pour remonter) |
 | Casser un bloc / attaquer | Clic gauche (maintenir pour miner) |
 | Poser, manger, nourrir ou tondre | Clic droit (selon l'objet sélectionné et la cible) |
+| Ouvrir un coffre | Clic droit sur le coffre |
 | Choisir un emplacement | `1` à `9` |
 | Inventaire et artisanat | `E` |
 | Pause / menu | `Échap` |
@@ -80,6 +84,31 @@ le terminal qui lance le jeu (cmd ou PowerShell). Un double-clic n'ouvre que la 
 | Statistiques de debug | `F3` |
 
 L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **établi** posé dans le monde.
+
+## Monde et exploration
+
+- **Biomes** : forêt, clairière, collines, montagnes et désert, avec plages, mer, rivières et lacs. Le
+  climat (température, humidité, relief) mélange les biomes et leurs hauteurs par transitions douces. Le
+  point de départ est toujours une clairière protégée, émergée et sans arbre.
+- **Eau et nage** : l'eau est un bloc transparent mais **statique** : casser un bloc voisin ne la fait pas
+  couler. Elle ne bloque pas les déplacements. Dans l'eau, la vitesse et la gravité baissent, la course est
+  désactivée et `Espace` fait remonter ; près d'une berge, `Espace` aide à sortir sur la terre ferme. La
+  nage consomme un peu d'énergie. Il n'y a ni noyade ni jauge d'oxygène en v0.3.0. Poser un bloc dans une
+  case d'eau remplace l'eau. Les créatures évitent l'eau ou flottent pour regagner la terre, et les objets
+  tombés au fond restent ramassables.
+- **Grottes et minerais** : des galeries et des salles se creusent entre `y = 2` et la surface moins six
+  blocs (toit renforcé sous l'eau et près des côtes). Quatre minerais apparaissent en filons de 3 à 8 blocs
+  dans la pierre : charbon (`y 6..35`), fer (`y 4..30`), cuivre (`y 8..32`) et or (`y 2..14`, rare). Les
+  minerais donnent des objets bruts (charbon, fer brut, cuivre brut, or brut) ; la pioche accélère le
+  minage. Il n'y a pas encore de fusion ni d'outils en métal.
+- **Structures et coffres** : chaque région de 8×8 chunks peut contenir une ruine, un camp ou un village,
+  jamais dans l'eau, jamais à moins de 24 blocs du spawn. Les ruines et les camps ont un coffre, les
+  villages un ou deux. Un coffre a 27 cases ; un clic droit l'ouvre, `Échap` le ferme, un clic déplace une
+  pile et « Tout prendre » vide ce qui tient dans l'inventaire. Le butin est déterministe pour une graine et
+  une position données (planches, bois, bâtons, charbon, minerais bruts, baies, viande grillée, et très
+  rarement une pioche en pierre). Casser un coffre lâche son contenu et l'objet coffre.
+- **Anciens mondes** : les sauvegardes v0.1.x et v0.2.x gardent exactement leur terrain d'origine
+  (générateur historique `v1`) ; les nouveaux mondes utilisent le générateur `v2`.
 
 ## Survie et créatures
 
@@ -103,6 +132,10 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
 - **Mondes** (menu principal) : liste des sauvegardes avec une vignette procédurale (ciel selon l'heure,
   collines et sapins issus de la graine), la graine, le nombre de blocs modifiés et l'heure du monde.
   « Jouer » charge le monde ; « Supprimer » demande une confirmation avant d'effacer le dossier.
+- **Génération asynchrone** : le chargement initial et le streaming autour du joueur utilisent un pool de
+  threads (4 workers au plus, `min(processeurs, 4)`), avec des budgets par trame et un repli synchrone si
+  le pool ne peut pas être créé. Les chunks restent appliqués sur le thread principal ; aucun résultat
+  obsolète n'est appliqué.
 
 ## Structure du dépôt
 
@@ -111,41 +144,46 @@ aube-engine/
 ├── engine/          Aube Engine (bibliothèque `aube-engine`)
 │   └── src/
 │       ├── audio/     moteur audio (rodio, WAV, volumes, fondus, boucles)
-│       ├── core/      erreurs, temps, entrées, configuration, aléatoire
-│       ├── renderer/  wgpu, pipelines WGSL jour/nuit, atlas, maillages, egui
-│       ├── voxel/     blocs, chunks 16³, maillage avec culling et occlusion ambiante
-│       ├── world/     génération, forêts, streaming, cycle jour/nuit
+│       ├── core/      erreurs, temps, entrées, configuration, aléatoire, statistiques de trame
+│       ├── renderer/  wgpu, pipelines jour/nuit et eau, atlas, maillages, egui
+│       ├── voxel/     blocs (eau, minerais, grès, coffre), chunks 16³, maillage opaque et eau
+│       ├── world/     génération versionnée (legacy, climat, grottes, structures), streaming, jour/nuit
 │       ├── camera/    caméra troisième personne (orbite, zoom, collisions)
 │       ├── physics/   collisions AABB voxel, gravité, raycast DDA
 │       └── save/      sauvegarde atomique, CRC32, copie de secours, suppression sûre
 ├── game/            Astralith (binaire `astralith`)
 │   └── src/
 │       ├── audio.rs     sons du jeu, événements, ambiances et musiques jour/nuit
-│       ├── survival.rs  faim, énergie, famine, récolte de baies
-│       ├── player/      contrôleur, modèle voxel animé, sauvegarde
-│       ├── inventory/   objets (dont nourriture), piles, inventaire
+│       ├── survival.rs  faim, énergie, famine, récolte de baies, nage
+│       ├── player/      contrôleur, nage, modèle voxel animé, sauvegarde
+│       ├── inventory/   objets (dont nourriture, minerais bruts, coffre), piles, inventaire
 │       ├── crafting/    recettes et fabrication
-│       ├── gameplay/    créatures, élevage, tonte, interactions, sauvegarde
-│       └── ui/          HUD, menus, paramètres, mondes, inventaire (egui)
+│       ├── chests.rs    coffres de 27 cases, butin déterministe, sauvegarde
+│       ├── gameplay/    créatures, élevage, tonte, interactions, objets au sol, sauvegarde
+│       ├── app/         application, session, runtime de streaming asynchrone
+│       └── ui/          HUD, HUD debug F3, menus, paramètres, mondes, inventaire, coffre (egui)
 ├── assets/          sons et musiques WAV générés (tools/generate_audio.py), autres ressources
 ├── tools/           generate_audio.py (synthèse procédurale des sons et musiques)
-├── docs/            VISION.md, ARCHITECTURE.md, ROADMAP.md
+├── docs/            VISION.md, ARCHITECTURE.md, ROADMAP.md, PLAN_V0.3.md
 └── screenshots/     captures d'écran (non versionnées)
 ```
 
 ## Tests
 
 ```powershell
-cargo test --workspace --features aube-engine/noop
+cargo test --workspace --features aube-engine/noop --locked
 # Validation des shaders WGSL et des pipelines sans carte graphique (backend wgpu « noop ») :
-cargo test -p aube-engine --features noop
+cargo test -p aube-engine --features noop --locked
 ```
 
-Les tests couvrent la logique indépendante du GPU : chunks et maillage, génération, streaming, physique,
-raycast, caméra, inventaire, artisanat, audio (volumes, fondus, clips WAV), cycle jour/nuit et ciel, survie
-(faim, énergie, famine), nourriture, élevage et tonte des Sylvains, apparition nocturne des Ronciers,
-paramètres, suppression des mondes, sauvegarde et compatibilité des parties v0.1.x. Le test `noop` valide
-en plus les shaders WGSL, les pipelines et les groupes de liaisons via le backend sans GPU de wgpu.
+Les tests couvrent la logique indépendante du GPU : chunks et maillage (opaque et eau), génération v2
+(climat, biomes, spawn protégé, eau, grottes, minerais, structures et frontières), générateur v1 figé,
+streaming asynchrone (déterminisme, epochs, threads), physique et nage, raycast, caméra, inventaire,
+artisanat, coffres et butin, audio (volumes, fondus, clips WAV), cycle jour/nuit et ciel, survie, nourriture,
+élevage et tonte des Sylvains, apparition nocturne des Ronciers, paramètres, suppression des mondes,
+sauvegarde et compatibilité des parties v0.1.x et v0.2.0, statistiques de rendu `RenderStats`,
+`FrameMetrics` et formatage du HUD F3. Le test `noop` valide en plus les shaders WGSL, les pipelines (y
+compris l'eau) et les groupes de liaisons via le backend sans GPU de wgpu.
 
 ### Vérifications réellement effectuées
 
@@ -154,16 +192,33 @@ Dernière exécution dans l'environnement de développement (conteneur Linux) :
 | Commande | Résultat |
 | --- | --- |
 | `cargo fmt --all -- --check` | OK |
-| `cargo test --workspace --features aube-engine/noop --locked` | 106 tests moteur + 2 tests noop + 99 tests jeu : **207 réussis, 0 échec** |
+| `cargo test --workspace --features aube-engine/noop --locked` | 148 tests moteur + 2 tests noop + 132 tests jeu : **282 réussis, 0 échec** |
 | `cargo check --workspace --locked` (Linux) et cibles Windows gnu / msvc | OK |
-| `cargo clippy --workspace --all-targets --features aube-engine/noop --locked` | 0 erreur (avertissements de style déjà présents) |
-| `cargo build --release -p aube-game --locked` | binaire `target/release/astralith` produit (Linux, 24 657 552 octets) |
-| `./target/release/astralith --version` | `astralith 0.2.0` |
+| `cargo clippy --workspace --all-targets --features aube-engine/noop --locked` | 0 erreur ; 7 avertissements moteur et 11/12 selon cibles jeu, inchangés |
+| `cargo build --release -p aube-game --locked` | binaire `target/release/astralith` produit (Linux, 24 991 064 octets) |
+| `./target/release/astralith --version` | `astralith 0.3.0` |
+
+### Mesures de la génération asynchrone (étape E)
+
+Mesures réelles en release sous Xvfb (rendu logiciel, Vulkan lavapipe), avec 4 workers, comparées au
+streaming synchrone :
+
+| Scénario | Synchrone | Asynchrone (4 workers) |
+| --- | --- | --- |
+| Chargement initial, rayon 4 (148 chunks) | médiane 60,8–63,5 ms | médiane 39,1–41,2 ms |
+| Chargement initial, rayon 8 (549 chunks) | médiane 200–233 ms | médiane 125–155 ms |
+| Déplacement, 120 trames | moyenne 0,54–1,37 ms, max 5,5 ms | moyenne 0,017–0,035 ms, max 0,52 ms |
+
+Aucun chunk manquant dans le rayon courant. Le HUD F3 affiche en direct les compteurs de rendu, de
+streaming et les temps de trame.
+
+### Contrôle headless
 
 **Vérifié sous Xvfb avec rendu logiciel (Mesa lavapipe, Vulkan)** : lancement de l'exécutable release,
 menu principal, écran des mondes (vignettes, défilement, confirmation de suppression), écran des paramètres
 en 1280×720 et 960×540 ; chargement d'un monde (HUD santé/faim/énergie, horloge et créatures), mort et
-réapparition, sauvegarde automatique.
+réapparition, sauvegarde automatique ; HUD F3 en chargement et en jeu ; monde v0.3.0 avec biomes, eau et
+nage, grottes et minerais, structures et coffres ouverts, sauvegarde et rechargement.
 **Non vérifié dans cet environnement** : une vraie carte graphique, un poste Windows physique
 (l'exécutable Windows est compilé et testé par GitHub Actions, mais il n'est pas lancé ici), une sortie
 audio réelle (aucun périphérique audio dans le conteneur : le jeu tourne en mode silencieux) et les
@@ -175,12 +230,15 @@ par les tests unitaires).
 - `aube_config.toml` : configuration complète, écrite au premier lancement puis relue à chaque démarrage.
   Sections `[window]` (titre, taille), `[graphics]` (VSync, distance de rendu, champ de vision), `[audio]`
   (volumes et coupures), `[world]` (durée du jour, heure de départ) et `[controls]` (sensibilité souris).
-  Les sections absentes des anciens fichiers v0.1 prennent les valeurs par défaut.
-- `saves\<monde>\` : `world.json` (métadonnées, empreinte CRC et heure du monde `time_of_day` optionnelle),
-  `blocks.bin` (blocs modifiés), `player.json` (position, inventaire, santé, faim, énergie et créatures).
-  Les écritures sont atomiques et une copie `.bak` est conservée. Les sauvegardes v0.1.x restent lisibles :
-  les champs ajoutés en v0.2.0 prennent des valeurs par défaut (faim et énergie pleines, heure de départ
-  par défaut, Sylvains adultes avec leur laine).
+  Les sections absentes des anciens fichiers v0.1 prennent les valeurs par défaut. Format inchangé en
+  v0.3.0.
+- `saves\<monde>\` : `world.json` (métadonnées, empreinte CRC, heure du monde `time_of_day` optionnelle et
+  `generator_version` optionnelle, 1 par défaut pour les anciens mondes), `blocks.bin` (blocs modifiés,
+  identifiants `u16` 0 à 16), `player.json` (position, inventaire, santé, faim, énergie, créatures et
+  coffres). Les écritures sont atomiques et une copie `.bak` est conservée. Les sauvegardes v0.1.x et
+  v0.2.0 restent lisibles : les champs ajoutés prennent des valeurs par défaut (faim et énergie pleines,
+  heure de départ par défaut, Sylvains adultes avec leur laine, coffres vides) et les anciens mondes
+  conservent leur terrain d'origine.
 - La suppression d'un monde depuis le menu des mondes refuse les noms dangereux, les liens symboliques et
   les dossiers qui ne contiennent pas de `world.json`.
 
@@ -189,3 +247,4 @@ par les tests unitaires).
 - [Vision du jeu](docs/VISION.md)
 - [Architecture technique](docs/ARCHITECTURE.md)
 - [Feuille de route](docs/ROADMAP.md)
+- [Plan détaillé de la v0.3.0](docs/PLAN_V0.3.md)

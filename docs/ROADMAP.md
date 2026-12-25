@@ -30,11 +30,11 @@ suivant. Les fonctionnalités d'un jalon sont livrées ensemble, pas à moitié.
 
 Plan détaillé : [PLAN_V0.3.md](PLAN_V0.3.md).
 
-- [ ] Biomes : forêt, clairière, collines, montagnes, désert ; transitions par bruit de température/humidité.
-- [ ] Eau (bloc transparent, nage), rivières et lacs.
-- [ ] Grottes 3D et minerais (charbon, fer, cuivre, or).
-- [ ] Structures : ruines, camps, villages ; coffres et butin.
-- [ ] Génération asynchrone sur threads + mesure des performances (HUD debug).
+- [x] Biomes : forêt, clairière, collines, montagnes, désert ; transitions par bruit de température/humidité.
+- [x] Eau (bloc transparent, nage), rivières et lacs.
+- [x] Grottes 3D et minerais (charbon, fer, cuivre, or).
+- [x] Structures : ruines, camps, villages ; coffres et butin.
+- [x] Génération asynchrone sur threads + mesure des performances (HUD debug F3).
 
 ## v0.4.0 — RPG et combat
 
@@ -64,6 +64,7 @@ Plan détaillé : [PLAN_V0.3.md](PLAN_V0.3.md).
 
 ## Outils (transverses)
 
-- [ ] Visualiseur de chunks et statistiques de rendu (F3).
+- [x] Statistiques de rendu et HUD debug (F3).
+- [ ] Visualiseur de chunks.
 - [ ] Éditeur de blocs et de recettes à chaud.
 - [ ] Éditeur de monde (peinture de biomes, structures).

@@ -22,7 +22,7 @@ Aucun asset externe n'est utilisé : les sons et musiques sont synthétisés par
 
 - Voxels stylisés : blocs de 1 mètre, chunks de 16×16×16, personnages et créatures construits en volumes.
 - Textures pixel-art générées par code (16×16 par tuile), palette naturelle : herbe tendre, terre brune,
-  pierre grise, bois chaud, brume bleu pâle à l'horizon.
+  pierre grise, sable clair, bois chaud, brume bleu pâle à l'horizon, eau translucide.
 - Cycle jour/nuit complet : soleil, lune, étoiles, teintes chaudes à l'aube et au coucher, nuit bleutée,
   ombrage par face et occlusion ambiante cuite dans les sommets pour donner du volume sans coût exagéré.
 - Brouillard de distance assorti à l'horizon pour masquer l'arrivée des chunks.
@@ -30,11 +30,11 @@ Aucun asset externe n'est utilisé : les sons et musiques sont synthétisés par
 
 ## Piliers de jeu
 
-1. **Explorer** : terrain vallonné, clairières, forêts, plages basses. (Biomes, montagnes, grottes, ruines
-   et donjons viendront après le prototype.)
-2. **Survivre** : santé, faim, énergie, nourriture (baies et viande), créatures hostiles et dangers de la
-   nuit.
-3. **Construire** : casser, poser, aménager un abri, un établi, une ferme.
+1. **Explorer** : forêts, clairières, collines, montagnes, déserts, plages et mers, rivières et lacs,
+   grottes et filons de minerais, ruines, camps et villages perdus.
+2. **Survivre** : santé, faim, énergie, nourriture (baies et viande), nage, créatures hostiles et dangers
+   de la nuit.
+3. **Construire** : casser, poser, aménager un abri, un établi, une ferme, ranger son butin dans des coffres.
 4. **Progresser** : outils en pierre, puis en métaux ; équipement et compétences à terme.
 5. **Partager** : monde coopératif hébergé par un joueur, invitations, sauvegarde serveur.
 
@@ -59,8 +59,23 @@ Aucun asset externe n'est utilisé : les sons et musiques sont synthétisés par
   confirmée.
 - Sauvegardes et configurations v0.1.x toujours lisibles.
 
-## Ce qui n'est pas encore dans le jeu (après la v0.2)
+## v0.3 — Monde plus riche
 
-Multijoueur, eau, grottes, minerais, structures, donjons, agriculture, pêche, montures, équipement avancé,
-éditeur de monde, manettes. Ces éléments sont planifiés dans la feuille de route et l'architecture est
-préparée pour eux.
+- **Biomes et climat** : forêt, clairière, collines, montagnes et désert, avec plages et mer ; transitions
+  douces par température, humidité et relief. Le spawn reste une clairière protégée, émergée et sans arbre.
+- **Eau** : bloc transparent statique, mers, rivières et lacs ; nage avec gravité et vitesse réduites,
+  remontée avec `Espace`, sortie de berge et petite dépense d'énergie. Pas encore de noyade ni de courant.
+- **Grottes et minerais** : galeries 3D et salles souterraines ; filons de charbon, fer, cuivre et or
+  donnant des ressources brutes, minées plus vite à la pioche.
+- **Structures** : ruines, camps et villages déterministes, avec coffres à butin (27 cases, sauvegardés).
+- **Monde plus fluide** : génération des chunks sur un pool de threads avec budgets par trame et repli
+  synchrone ; HUD debug `F3` (FPS, temps de trame, chunks, streaming, triangles, appels de dessin, position,
+  biome, graine, version du générateur).
+- **Compatibilité** : les anciens mondes v0.1.x et v0.2.0 gardent leur terrain d'origine grâce au
+  générateur versionné.
+
+## Ce qui n'est pas encore dans le jeu (après la v0.3)
+
+Eau dynamique (écoulement, blocs sources), oxygène et noyade, fusion des minerais et outils/armures en
+métal, donjons et boss, agriculture, pêche, montures, équipement avancé, éditeur de monde, manettes,
+multijoueur. Ces éléments sont planifiés dans la feuille de route et l'architecture est préparée pour eux.

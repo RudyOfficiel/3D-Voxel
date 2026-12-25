@@ -52,29 +52,37 @@ silencieux et le jeu continue de fonctionner.
   du jour 60..=7200 s, heure de départ) et `[controls]` (sensibilité souris). Toutes les valeurs sont
   bornées à la lecture ; les sections absentes des fichiers v0.1 prennent les valeurs par défaut.
 - `Rng` (xorshift64*) et hachages déterministes `hash2`/`hash3` (splitmix64) pour la génération et l'IA.
+- `perf` : `FrameMetrics`, fenêtre glissante fixe de 120 trames sans allocation par trame (FPS, temps de
+  trame courant, moyenne et maximum, durées simulation, streaming, maillage et envoi GPU).
 
 ### `renderer`
 - `GpuContext` : instance wgpu, adaptateur, device, queue, surface et configuration (format sRGB si
   disponible, mode de présentation AutoVsync ou AutoNoVsync). Le mode VSync peut changer à chaud
   (`set_vsync`), tout comme la taille de la surface (`resize`).
 - `Renderer` : profondeur `Depth32Float`, pipeline « scène » (WGSL), pipeline « ciel » (dégradé plein
-  écran), groupe de liaisons caméra (uniform buffer avec soleil, lune, ambiances, brouillard, couleurs du
-  ciel et paramètres d'étoiles), atlas de textures (bind group), table de maillages GPU par chunk,
-  maillage dynamique pour les entités, renderer egui.
+  écran), pipeline « eau » transparent (mélange alpha, sans écriture de profondeur, sans culling), groupe
+  de liaisons caméra (uniform buffer avec soleil, lune, ambiances, brouillard, couleurs du ciel et
+  paramètres d'étoiles), atlas de textures (bind group), tables de maillages GPU par chunk (`chunk_meshes`
+  opaques et `water_meshes`), maillage dynamique pour les entités, renderer egui.
+- `RenderStats` et `Renderer::last_stats()` : compteurs de la dernière trame (chunks visibles et maillés,
+  triangles opaques, triangles d'eau, total, appels de dessin scène/entités/eau/interface).
 - `mesh` : `Vertex { position, normal, uv, shade }`, `MeshData` (construction de boîtes transformées),
   `GpuMesh` et `DynamicMesh`.
-- `pipeline` : création des pipelines de la scène et du ciel, partagée entre le `Renderer` et le test
-  `engine/tests/noop_shaders.rs` (feature `noop` de wgpu : validation des shaders et des liaisons sans GPU).
-- `texture` : génération procédurale de l'atlas 128×128 (8×8 tuiles de 16 px, 37 tuiles) : blocs,
-  personnage, créatures, contour de sélection et icônes d'objets (bâton, hache, pioche, épée, laine,
-  éclat, baies, viande crue et viande cuite).
+- `pipeline` : création des pipelines de la scène, du ciel et de l'eau, partagée entre le `Renderer` et le
+  test `engine/tests/noop_shaders.rs` (feature `noop` de wgpu : validation des shaders et des liaisons sans
+  GPU).
+- `texture` : génération procédurale de l'atlas 128×128 (8×8 tuiles de 16 px, 48 tuiles) : blocs (dont
+  eau, minerais, grès, coffre), personnage, créatures, contour de sélection et icônes d'objets (bâton,
+  hache, pioche, épée, laine, éclat, baies, viandes, charbon et minerais bruts).
 - `egui_host` : cycle egui (entrées winit → `RawInput` → `FullOutput` → tessellation), tamponné par le
   `Renderer`.
-- Shaders : `shaders/scene.wgsl` (éclairage soleil + lune + ambiance, occlusion cuite, brouillard),
-  `shaders/sky.wgsl` (dégradé zénith/horizon, disques solaire et lunaire, étoiles, lueur à l'horizon).
+- Shaders : `shaders/scene.wgsl` (éclairage soleil + lune + ambiance, occlusion cuite, brouillard, variante
+  `fs_water` pour l'eau), `shaders/sky.wgsl` (dégradé zénith/horizon, disques solaire et lunaire, étoiles,
+  lueur à l'horizon).
 
-Trame de rendu : ciel (sans écriture profondeur) → scène (chunks puis entités) → egui, dans une seule
-passe de rendu, puis `queue.submit` et `queue.present`.
+Trame de rendu : ciel (sans écriture profondeur) → scène opaque (chunks puis entités) → eau transparente →
+interface egui, dans une seule passe de rendu, puis `queue.submit` et `queue.present`. Les compteurs
+`RenderStats` sont calculés avant l'acquisition de la surface pour rester à jour même si la trame est sautée.
 
 ### `audio`
 - `AudioEngine` : registre de clips WAV en mémoire (`register`), lecture de sons ponctuels par catégorie
@@ -87,20 +95,39 @@ passe de rendu, puis `queue.submit` et `queue.present`.
   `validate_clip` vérifie qu'un WAV est décodable.
 
 ### `voxel`
-- `Block` : `Air`, `Grass`, `Dirt`, `Stone`, `Sand`, `Log`, `Leaves`, `Planks`, `CraftingTable`, `Bedrock`.
-  Chaque bloc fournit sa tuile par face, sa solidité, sa cassabilité.
+- `Block` : `Air`, `Grass`, `Dirt`, `Stone`, `Sand`, `Log`, `Leaves`, `Planks`, `CraftingTable`, `Bedrock`,
+  `Water`, `CoalOre`, `IronOre`, `CopperOre`, `GoldOre`, `Sandstone`, `Chest` (identifiants 0 à 16). Chaque
+  bloc fournit sa tuile par face, sa solidité, son opacité et sa cassabilité ; l'eau est un liquide
+  transparent, non solide et incassable ; `is_water_id`/`is_solid_id`/`is_opaque_id` sont cohérents.
 - `Chunk` : 16×16×16 `u16`, index `x + 16·z + 256·y`, compteur de blocs non vides.
 - `mesher` : pour chaque face exposée, 4 sommets + 6 indices ; culling entre blocs opaques ; occlusion
   ambiante par sommet (3 voisins) ; inversion de diagonale pour lisser les dégradés ; coordonnées UV
-  dans l'atlas avec demi-texel de marge.
+  dans l'atlas avec demi-texel de marge. Le maillage produit deux couches séparées, `opaque` et `water` ;
+  les faces d'eau n'apparaissent qu'entre l'eau et un bloc non opaque, sans face entre deux eaux ni
+  contre un bloc opaque, et la surface supérieure exposée est abaissée à 7/8 de bloc.
 
 ### `world`
-- `WorldGen` : hauteur = fBm Perlin (continent + collines), plage sous 22 blocs, forêt modulée par un
-  bruit dédié, arbres déterministes (`tree_at(x, z)`), génération sans état : un chunk peut être recalculé
-  à l'identique et les arbres qui débordent sont estampillés dans les chunks voisins.
+- `WorldGen` : générateur déterministe sans état mutable partagé (`Send + Sync`), versionné par
+  `generator_version`. La version 1 (`generator/legacy.rs`) est le générateur v0.2.0 figé pour les
+  anciennes sauvegardes ; la version 2 est la génération courante (`GENERATOR_VERSION = 2`).
+- `generator/climate.rs` : climat à base de bruits Perlin de température, d'humidité et de relief, poids
+  continus des biomes (`Plage`, `Mer`, `Riviere`, `Lac`, `Foret`, `Clairiere`, `Collines`, `Montagnes`,
+  `Desert`), transitions douces des hauteurs, spawn protégé (clairière de rayon 6), surfaces par biome,
+  mer sous `SEA_LEVEL = 20`, rivières et lacs, arbres par biome.
+- `generator/caves.rs` : grottes 3D (deux bruits « spaghetti » et un bruit de salle) limitées entre `y = 2`
+  et la surface moins six blocs, avec toit renforcé sous l'eau et près des côtes ; filons de minerais de 3
+  à 8 blocs remplaçant uniquement la pierre : charbon `6..=35`, fer `4..=30`, cuivre `8..=32`, or `2..=14`.
+- `generator/structures.rs` : ruines, camps et villages déterministes par régions de 8×8 chunks (128×128
+  blocs), marge de 20 blocs, distance minimale de 24 blocs au spawn, pente maximale 12, biomes autorisés
+  par type ; estampillage multi-chunks sans état global. Les coffres sont posés par les structures.
 - `World` : `HashMap<ChunkPos, Chunk>`, modifications du joueur (`HashMap<IVec3, BlockId>`), streaming
   par anneaux de distance avec budget de chunks par trame, déchargement au-delà de `rayon + 1`, marquage
-  des chunks voisins à modifier pour recalculer les maillages aux frontières.
+  des chunks voisins à modifier pour recalculer les maillages aux frontières. Accès `is_water`,
+  `block_at`, `biome_at`, `ore_at`, `structure_in_region` et `generator_version`.
+- `world/stream.rs` : `ChunkStreamer`, pool de threads (1 à 4 workers) avec canaux `mpsc`, epochs pour
+  ignorer les résultats obsolètes, arrêt propre dans `Drop`, compteurs `StreamStats` (workers, générés,
+  durée moyenne de génération). API de streaming asynchrone sur `World` : `take_stream_requests`,
+  `accept_generated`, `stream_stats` ; `update_streaming` reste le repli synchrone et le chemin des tests.
 - `set_chunk_radius` change le rayon de chargement à chaud : la file de streaming est reconstruite et les
   chunks hors du nouveau rayon sont déchargés au prochain appel de streaming.
 - `day_night` : `WorldClock` (heure 0..24, durée de journée 60..=7200 s, 900 s et 8 h par défaut),
@@ -113,22 +140,26 @@ passe de rendu, puis `queue.submit` et `queue.present`.
 ### `camera`
 - `Camera` (projection perspective, `glam::camera::rh::proj::directx::perspective` : profondeur 0..1 pour wgpu).
 - `ThirdPersonCamera` : lacet/tangage, zoom lissé, distance réduite par un rayon voxel entre l'ancre du
-  joueur et la caméra (anti-collision), retour à la distance voulue en douceur.
+  joueur et la caméra (anti-collision, l'eau n'est pas solide et n'arrête pas le rayon), retour à la
+  distance voulue en douceur.
 
 ### `physics`
 - `Aabb` et `collides` : test sur les voxels recouverts.
 - `raycast` : parcours DDA (Amanatides & Woo) renvoyant bloc touché, normale, distance et case vide
   adjacente (pour poser un bloc).
 - `move_body` : gravité déléguée au jeu, déplacement en sous-pas (≤ 0,25 bloc) axe par axe (Y, X, Z),
-  arrêt au contact, drapeaux `on_ground`, `hit_wall`, `hit_ceiling`.
+  arrêt au contact, drapeaux `on_ground`, `hit_wall`, `hit_ceiling`. L'eau n'est pas solide : le rayon de
+  ciblage la traverse et poser un bloc dans une case d'eau remplace l'eau.
 
 ### `save`
 - Dossier `saves/<slug>/` :
-  - `world.json` : `{ version, name, seed, saved_at, block_count, blocks_crc32, time_of_day }` ;
-    `time_of_day` (0..24) est optionnel et absent des sauvegardes v0.1.x ;
+  - `world.json` : `{ version, name, seed, saved_at, block_count, blocks_crc32, time_of_day, generator_version }` ;
+    `time_of_day` (0..24) est optionnel et absent des v0.1.x ; `generator_version` vaut 1 par défaut pour
+    les sauvegardes v0.1.x et v0.2.x (générateur historique figé) et 2 pour les nouveaux mondes v0.3.0 ;
   - `blocks.bin` : magie `AUBEBLK1`, version, nombre d'entrées, entrées `(x i32, y i32, z i32, id u16)`,
-    CRC32 final ;
-  - `player.json` : état du joueur (écrit par le jeu, avec les créatures).
+    CRC32 final (format inchangé, ids 0 à 16) ;
+  - `player.json` : état du joueur, créatures et coffres (écrit par le jeu ; `chests` absent des anciennes
+    sauvegardes se lit comme une liste vide).
 - Écriture atomique : fichier `.tmp` + `sync_all`, l'ancien devient `.bak`, puis renommage.
 - Lecture : vérification magie/version/nombre/CRC ; en cas d'atteinte, restauration automatique depuis
   `.bak` avec avertissement dans les journaux.
@@ -136,32 +167,45 @@ passe de rendu, puis `queue.submit` et `queue.present`.
   récent au plus ancien.
 - `delete_world` supprime un dossier de sauvegarde après contrôle : nom de dossier simple (pas de
   séparateur ni de `..`), vrai dossier (pas un lien symbolique) et présence de `world.json`.
+- Compatibilité : les en-têtes sans `generator_version` utilisent le générateur v1 figé ; une version
+  inconnue est refusée proprement au chargement.
 
 ## Données du jeu (crate `game`)
 
 - `inventory` : `ItemId`, `ItemStack` (piles de 64, outils non empilables), `Inventory` de 36 cases dont
   les 9 premières forment la barre rapide. Aliments non posables avec valeur de faim : baies (+12), viande
-  crue (+18), viande cuite (+40).
+  crue (+18), viande cuite (+40). Nouveaux objets v0.3.0 : grès, coffre, charbon, fer brut, cuivre brut et or
+  brut ; les minerais donnent leur objet brut et ne sont pas posables.
 - `crafting` : recettes avec entrées multiples et drapeau « établi requis » ; fabrication atomique
   (vérifie les ingrédients et la place avant de consommer). La viande cuite (1 viande crue) s'ajoute aux
   recettes de base et aux outils sur établi.
 - `survival` : état `Survival { hunger, energy, sprinting }`. La faim baisse de 0,06/s (0,24/s en course) ;
   l'énergie baisse de 7/s en course et remonte de 9/s au repos (moitié si la faim ≤ 25). Le sprint demande
   au moins 12 d'énergie pour repartir. Faim nulle : 0,2 PV/s de famine. Santé : +0,35 PV/s seulement si la
-  faim ≥ 60. Repas refusé à faim ≥ 95. `from_values` borne et nettoie les valeurs non finies.
-  `leaves_give_berries` décide de façon déterministe (35 %) si casser des feuilles lâche des baies.
+  faim ≥ 60. Repas refusé à faim ≥ 95. La nage consomme un peu d'énergie (`update_swimming`), sans noyade.
+  `from_values` borne et nettoie les valeurs non finies. `leaves_give_berries` décide de façon déterministe
+  (35 %) si casser des feuilles lâche des baies.
 - `player` : contrôleur (vitesse sol 4,6 m/s, course 6,9 m/s, saut 8,6 m/s, gravité 24 m/s²), santé, faim
-  et énergie, modèle voxel animé (jambes, bras, tête, écharpe, inertie de rotation). `PlayerSave` contient
-  position, orientation, santé, case sélectionnée, point de réapparition, inventaire, faim et énergie
-  (valeurs par défaut 100 pour les anciennes sauvegardes sans ces champs).
+  et énergie, modèle voxel animé (jambes, bras, tête, écharpe, inertie de rotation). Dans l'eau : vitesse
+  `SWIM_SPEED` (55 % de la marche), pas de course, gravité réduite à 6 m/s², chute limitée à 4 m/s,
+  remontée à 3,5 m/s avec `Espace` et impulsion de sortie de berge à 8 m/s. `in_water` et `head_in_water`
+  sont recalculés depuis les blocs qui recouvrent le joueur. `PlayerSave` contient position, orientation,
+  santé, case sélectionnée, point de réapparition, inventaire, faim et énergie (valeurs par défaut 100 pour
+  les anciennes sauvegardes sans ces champs).
 - `gameplay` : `Creatures` (Sylvain paisible, Roncier hostile), IA à états (errance, fuite, poursuite,
-  attaque), spawn autour du joueur. Le Sylvain peut être tondu (laine, repousse en 120 s) et nourri aux
-  baies (calme, 120 s) ; deux adultes nourris et proches (≤ 4,5 blocs) donnent naissance à un petit,
-  dans la limite de 6 Sylvains, puis chaque adulte observe un délai de reproduction de 180 s ; le petit
-  grandit en 180 s. Les Ronciers
-  apparaissent bien plus souvent la nuit. `CreatureSave` stocke aussi les minuteurs de laine, de repas, de
-  reproduction et de croissance, avec valeurs par défaut pour les anciennes sauvegardes. Sauvegarde et
-  chargement de partie dans `save_game`.
+  attaque), spawn autour du joueur. Dans l'eau, les créatures ne choisissent pas de cible ni de colonne
+  d'errance, flottent et regagnent la terre ferme ; les Ronciers ne poursuivent pas un joueur dans l'eau.
+  Le Sylvain peut être tondu (laine, repousse en 120 s) et nourri aux baies (calme, 120 s) ; deux adultes
+  nourris et proches (≤ 4,5 blocs) donnent naissance à un petit, dans la limite de 6 Sylvains, puis chaque
+  adulte observe un délai de reproduction de 180 s ; le petit grandit en 180 s. Les Ronciers apparaissent
+  bien plus souvent la nuit. Les objets au sol tombent au fond de l'eau et restent ramassables.
+  `CreatureSave` stocke aussi les minuteurs de laine, de repas, de reproduction et de croissance, avec
+  valeurs par défaut pour les anciennes sauvegardes. Sauvegarde et chargement de partie dans `save_game`
+  (joueur, créatures, coffres et version du générateur).
+- `chests` : `Chests` (ensemble de coffres par position), `ChestState` de 27 cases, butin déterministe
+  `loot_for_chest(seed, pos)` (table pondérée : planches, bois, bâtons, charbon, minerais bruts, baies,
+  viande grillée, pioche en pierre rare), transferts atomiques avec l'inventaire et sauvegarde tolérante
+  `ChestSave`.
 - `audio.rs` : `AudioDirector` associe les `GameEvent` (pas, saut, atterrissage, minage, casse, pose,
   fabrication, dégâts, ramassage, repas, nourrissage, tonte, naissance, créatures) à des clips WAV intégrés
   dans l'exécutable (`include_bytes!`). Ambiances et musiques jour/nuit se remplacent par fondu enchaîné
@@ -169,20 +213,30 @@ passe de rendu, puis `queue.submit` et `queue.present`.
 - `ui` : menu principal (Nouvelle partie, Mondes, Paramètres, Quitter), HUD (santé, faim, énergie,
   réticule, barre rapide, horloge et période, aides), écran des mondes (vignettes procédurales issues de la
   graine et de l'heure, chargement, suppression avec confirmation), écran des paramètres (graphismes,
-  audio, commandes, application immédiate), menu pause, inventaire et artisanat, écran de mort.
+  audio, commandes, application immédiate), menu pause, inventaire et artisanat, fenêtre de coffre
+  (`chest_window`), écran de mort. Le HUD debug (`debug_overlay`, `DebugInfo`) s'affiche avec F3 en police
+  monospace au-dessus de la barre rapide : FPS et temps de trame, chunks et streaming, triangles et appels
+  de dessin, temps de simulation/streaming/maillage/envoi GPU, position, chunk, biome, graine et version du
+  générateur. Le formatage est testé et remplace les valeurs non finies par zéro.
 - `app` : écrans `MainMenu`, `Worlds`, `Settings`, `Playing` et paramètres en jeu ouverts par-dessus la
   pause ; application des réglages à chaud (audio, VSync, rayon de streaming) et enregistrement de la
-  configuration ; sauvegarde unique à la sortie.
+  configuration ; sauvegarde unique à la sortie. `Session` porte les coffres ouverts et la version du
+  générateur ; `StreamingRuntime` possède le pool de threads, les budgets par trame et le repli synchrone.
+  La touche F3 (`GameApp::show_debug`) est active en jeu, en pause et pendant le chargement, mais pas dans
+  les menus. `loading_step` et `update_session` mesurent le streaming, le maillage CPU et l'envoi GPU pour
+  `FrameMetrics`.
 
 ## Préparation de l'évolution
 
 - **Multijoueur** : le monde est une fonction pure de la graine + un journal de modifications ; la
   sauvegarde sépare déjà métadonnées, blocs et joueur. Un serveur autoritaire pourra diffuser les
   modifications de blocs et l'état des entités.
-- **Génération asynchrone** : `WorldGen` est `Sync` et sans état ; le streaming est déjà budgété par trame
-  et pourra être déplacé sur un pool de threads sans changer l'API du monde.
-- **Biomes et structures** : `WorldGen` isole `height_at`, `biome_at` et `tree_at` ; de nouveaux peuplements
-  suivront le même modèle sans état.
+- **Eau dynamique et métaux** : l'eau est un bloc statique et les minerais donnent des objets bruts ; les
+  recettes de fusion et les fluides simulés restent hors v0.3.0.
+- **Génération étendue** : le générateur versionné isole climat, grottes, minerais et structures ; de
+  nouveaux peuplements ou biomes suivront le même modèle sans état et déterministe.
+- **Streaming** : le pool de threads et les budgets par trame sont en place ; un cache de hauteurs par
+  worker ou un maillage hors thread principal pourront s'ajouter sans changer l'API du monde.
 - **Audio** : le module `engine::audio` est en place ; de nouveaux sons s'ajoutent par clips WAV et
   événements de jeu, sans couplage avec le rendu.
 - **Sauvegardes** : le format reste additif (`serde(default)`, champs optionnels) pour continuer à lire
