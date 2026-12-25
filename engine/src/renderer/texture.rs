@@ -367,6 +367,68 @@ pub fn generate_atlas() -> Vec<u8> {
         [rgb[0], rgb[1], rgb[2], 190]
     });
 
+    // Minerais : pierre tachetée de pépites colorées.
+    let paint_ore = |atlas: &mut [u8], tile_id: u8, ore: [f32; 3], salt: u32| {
+        paint_tile(atlas, tile_id, |x, y| {
+            let n = px_hash(x, y, tile_id as u32, salt);
+            let blob = px_hash(x / 3, y / 3, tile_id as u32, salt + 1) % 5 < 2;
+            if blob && n > 180 {
+                shade(
+                    ore,
+                    if n > 850 {
+                        1.25
+                    } else if n < 380 {
+                        0.80
+                    } else {
+                        1.0
+                    },
+                )
+            } else {
+                stone_color(x, y, tile_id as u32)
+            }
+        });
+    };
+    paint_ore(&mut atlas, COAL_ORE, [0.10, 0.10, 0.12], 70);
+    paint_ore(&mut atlas, IRON_ORE, [0.80, 0.58, 0.40], 71);
+    paint_ore(&mut atlas, COPPER_ORE, [0.76, 0.44, 0.19], 72);
+    paint_ore(&mut atlas, GOLD_ORE, [0.96, 0.79, 0.20], 73);
+
+    // Coffre : planches cerclées de bois sombre avec serrure dorée.
+    paint_tile(&mut atlas, CHEST, |x, y| {
+        let border = x == 0 || y == 0 || y == 15 || y == 15;
+        let band = y == 5 || y == 10;
+        let lid = y == 4;
+        let lock = (6..=9).contains(&x) && (5..=9).contains(&y);
+        let latch = (7..=8).contains(&x) && (6..=8).contains(&y);
+        let n = px_hash(x, y, CHEST as u32, 74);
+        if border || band {
+            shade([0.26, 0.17, 0.09], 1.0)
+        } else if lock && latch {
+            shade([0.95, 0.78, 0.28], if y == 6 { 1.15 } else { 1.0 })
+        } else if lock {
+            shade([0.58, 0.42, 0.20], 0.95)
+        } else if lid {
+            shade([0.48, 0.33, 0.17], 1.0)
+        } else {
+            let seam_col = x == (y / 5 * 5 + 4) % 16;
+            let base = if seam_col {
+                [0.40, 0.27, 0.14]
+            } else {
+                [0.62, 0.45, 0.24]
+            };
+            shade(
+                base,
+                if n < 150 {
+                    0.88
+                } else if n > 860 {
+                    1.10
+                } else {
+                    1.0
+                },
+            )
+        }
+    });
+
     // --- Personnage ---
     paint_tile(&mut atlas, SKIN, |x, y| {
         let n = px_hash(x, y, SKIN as u32, 20);
@@ -657,6 +719,71 @@ pub fn generate_atlas() -> Vec<u8> {
             shade([0.28, 0.14, 0.08], 1.0)
         } else if meat {
             shade([0.56, 0.32, 0.16], if n < 180 { 0.85 } else { 1.08 })
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+
+    // Objets bruts des minerais : pépites sur fond sombre.
+    paint_tile(&mut atlas, COAL, |x, y| {
+        let n = px_hash(x, y, COAL as u32, 69);
+        let cx = x as i32 - 8;
+        let cy = y as i32 - 8;
+        let chunk = ((cx + 1).abs() + cy.abs() < 5 && cx <= 3 && cy <= 2 && cx + cy >= -4)
+            || ((cx - 3).abs() + (cy - 3).abs() < 3);
+        let shine = chunk && cx + cy < -1 && (x + y) % 3 == 0;
+        if shine {
+            shade([0.42, 0.43, 0.48], 1.0)
+        } else if chunk {
+            shade([0.12, 0.12, 0.15], if n < 180 { 0.8 } else { 1.05 })
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, RAW_IRON, |x, y| {
+        let n = px_hash(x, y, RAW_IRON as u32, 70);
+        let dx = x as i32 - 8;
+        let dy = y as i32 - 8;
+        let nugget = dx * dx / 14 + dy * dy / 10 <= 2;
+        let facet = nugget && (x + y) % 4 == 0;
+        if facet {
+            shade([0.96, 0.80, 0.66], 1.0)
+        } else if nugget {
+            shade([0.74, 0.52, 0.36], if n < 170 { 0.86 } else { 1.0 })
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, RAW_COPPER, |x, y| {
+        let n = px_hash(x, y, RAW_COPPER as u32, 71);
+        let dots = [(5i32, 6i32, 3i32), (10, 8, 4), (7, 11, 3)];
+        let nugget = dots.iter().any(|&(cx, cy, r)| {
+            let dx = x as i32 - cx;
+            let dy = y as i32 - cy;
+            dx * dx + dy * dy <= r * r
+        });
+        let glint = nugget && (x + y) % 5 == 0;
+        if glint {
+            shade([0.98, 0.72, 0.46], 1.0)
+        } else if nugget {
+            shade([0.72, 0.40, 0.16], if n < 170 { 0.85 } else { 1.05 })
+        } else {
+            shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
+        }
+    });
+    paint_tile(&mut atlas, RAW_GOLD, |x, y| {
+        let n = px_hash(x, y, RAW_GOLD as u32, 72);
+        let dx = x as i32 - 8;
+        let dy = y as i32 - 8;
+        let ring = dx * dx + dy * dy <= 30 && dx * dx + dy * dy >= 9;
+        let inner = dx.abs() <= 2 && dy.abs() <= 2;
+        let shine = ring && dx + dy < -3;
+        if shine {
+            shade([1.0, 0.95, 0.64], 1.0)
+        } else if ring {
+            shade([0.88, 0.68, 0.16], if n < 160 { 0.82 } else { 1.06 })
+        } else if inner {
+            shade([0.62, 0.44, 0.10], 1.0)
         } else {
             shade(icon_bg, if n < 150 { 0.9 } else { 1.0 })
         }

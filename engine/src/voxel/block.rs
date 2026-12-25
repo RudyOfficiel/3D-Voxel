@@ -19,8 +19,15 @@ pub enum Block {
     Bedrock = 9,
     /// Eau statique (mers, rivières, lacs), transparente et non solide (v0.3.0).
     Water = 10,
+    /// Minerais (v0.3.0, étape C).
+    CoalOre = 11,
+    IronOre = 12,
+    CopperOre = 13,
+    GoldOre = 14,
     /// Grès du sous-sol désertique (v0.3.0).
     Sandstone = 15,
+    /// Coffre posé par les structures (v0.3.0, étape D).
+    Chest = 16,
 }
 
 /// Faces d'un cube voxel. L'ordre fixe l'indexation des tables de maillage.
@@ -114,9 +121,21 @@ pub mod tile {
     pub const COOKED_MEAT: u8 = 36;
     pub const SANDSTONE: u8 = 37;
     pub const WATER: u8 = 38;
+    pub const COAL_ORE: u8 = 39;
+    pub const IRON_ORE: u8 = 40;
+    pub const COPPER_ORE: u8 = 41;
+    pub const GOLD_ORE: u8 = 42;
+
+    // Objets bruts des minerais
+    pub const COAL: u8 = 43;
+    pub const RAW_IRON: u8 = 44;
+    pub const RAW_COPPER: u8 = 45;
+    pub const RAW_GOLD: u8 = 46;
+    /// Coffre (bloc des structures, v0.3.0, étape D).
+    pub const CHEST: u8 = 47;
 
     /// Nombre de tuiles peintes dans l'atlas.
-    pub const TILE_COUNT: u8 = 39;
+    pub const TILE_COUNT: u8 = 48;
 
     /// Dimensions de l'atlas.
     pub const ATLAS_COLS: u32 = 8;
@@ -141,7 +160,12 @@ impl Block {
             8 => Some(Block::CraftingTable),
             9 => Some(Block::Bedrock),
             10 => Some(Block::Water),
+            11 => Some(Block::CoalOre),
+            12 => Some(Block::IronOre),
+            13 => Some(Block::CopperOre),
+            14 => Some(Block::GoldOre),
             15 => Some(Block::Sandstone),
+            16 => Some(Block::Chest),
             _ => None,
         }
     }
@@ -151,7 +175,7 @@ impl Block {
     }
 
     /// Tous les blocs placer par le joueur (hors air et roche-mère).
-    pub const PLACEABLE: [Block; 9] = [
+    pub const PLACEABLE: [Block; 10] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -161,6 +185,7 @@ impl Block {
         Block::Planks,
         Block::CraftingTable,
         Block::Sandstone,
+        Block::Chest,
     ];
 
     /// Vrai si le bloc occupe son volume et bloque les déplacements.
@@ -215,6 +240,11 @@ impl Block {
             Block::Bedrock => BEDROCK,
             Block::Water => WATER,
             Block::Sandstone => SANDSTONE,
+            Block::CoalOre => COAL_ORE,
+            Block::IronOre => IRON_ORE,
+            Block::CopperOre => COPPER_ORE,
+            Block::GoldOre => GOLD_ORE,
+            Block::Chest => CHEST,
         }
     }
 
@@ -233,6 +263,11 @@ impl Block {
             Block::Bedrock => "Socle",
             Block::Water => "Eau",
             Block::Sandstone => "Grès",
+            Block::CoalOre => "Minerai de charbon",
+            Block::IronOre => "Minerai de fer",
+            Block::CopperOre => "Minerai de cuivre",
+            Block::GoldOre => "Minerai d'or",
+            Block::Chest => "Coffre",
         }
     }
 }
@@ -261,16 +296,39 @@ mod tests {
 
     #[test]
     fn ids_round_trip() {
-        for id in (0..=10u16).chain(std::iter::once(15)) {
+        for id in 0..=16u16 {
             let block = Block::from_id(id).unwrap();
             assert_eq!(block.id(), id);
         }
-        // Identifiants réservés (minerais, coffre) pas encore utilisés à l'étape B.
-        for id in 11..=14u16 {
-            assert!(Block::from_id(id).is_none());
-        }
-        assert_eq!(Block::from_id(15), Some(Block::Sandstone));
+        assert!(Block::from_id(17).is_none());
         assert!(Block::from_id(999).is_none());
+    }
+
+    #[test]
+    fn chest_is_solid_opaque_breakable_and_placeable() {
+        assert_eq!(Block::Chest.id(), 16);
+        assert!(Block::Chest.is_solid() && Block::Chest.is_opaque());
+        assert!(Block::Chest.is_breakable());
+        assert!(!Block::Chest.is_liquid());
+        assert!(Block::PLACEABLE.contains(&Block::Chest));
+        assert_eq!(Block::Chest.display_name(), "Coffre");
+        assert!(Block::Chest.texture_for(Face::PosY) < tile::TILE_COUNT);
+    }
+
+    #[test]
+    fn ores_are_solid_opaque_breakable_and_not_placeable() {
+        for ore in [
+            Block::CoalOre,
+            Block::IronOre,
+            Block::CopperOre,
+            Block::GoldOre,
+        ] {
+            assert!(ore.is_solid() && ore.is_opaque() && ore.is_breakable());
+            assert!(!ore.is_liquid() && !ore.is_water());
+            assert!(!Block::PLACEABLE.contains(&ore));
+            assert!(!ore.display_name().is_empty());
+            assert!(ore.texture_for(Face::PosY) < tile::TILE_COUNT);
+        }
     }
 
     #[test]

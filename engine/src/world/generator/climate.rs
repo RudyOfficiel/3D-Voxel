@@ -1,8 +1,11 @@
 //! Générateur v2 : climat (température, humidité), biomes, transitions douces, spawn protégé,
-//! eau statique (mers, rivières et lacs).
+//! eau statique (mers, rivières et lacs), grottes et filons de minerais.
 //!
 //! Tous les calculs sont des fonctions pures de la graine et des coordonnées. Aucun état mutable
 //! partagé : ce générateur est `Send + Sync`.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 use noise::Perlin;
 
@@ -10,7 +13,15 @@ use crate::core::rng::{hash_unit, hash2};
 use crate::voxel::block::Block;
 use crate::voxel::chunk::{CHUNK_SIZE, CHUNK_SIZE_I, Chunk, ChunkPos};
 
+use super::caves::{self, Caves};
+use super::structures::{self, StructurePlan};
 use super::{Biome, MAX_SURFACE_HEIGHT, SEA_LEVEL, SPAWN_X, SPAWN_Z, Tree, fbm2, stamp_tree};
+
+/// Colonnes évaluées autour d'un chunk : 2 blocs de bordure pour les arbres et les côtes.
+const EXT: usize = CHUNK_SIZE + 4;
+/// Épaisseur du toit rocheux au-dessus des grottes (6 blocs, 10 près de l'eau).
+const CAVE_ROOF: i32 = 6;
+const CAVE_ROOF_COAST: i32 = 10;
 
 /// Altitude minimale du spawn protégé (au-dessus du niveau de la mer).
 const SPAWN_MIN_HEIGHT: f32 = 26.0;
@@ -29,12 +40,12 @@ const MIN_WATER_BED: f32 = 4.0;
 
 /// Description d'une colonne en version 2.
 #[derive(Debug, Clone, Copy)]
-struct Column {
-    height: i32,
-    water_top: Option<i32>,
-    biome: Biome,
+pub(super) struct Column {
+    pub(super) height: i32,
+    pub(super) water_top: Option<i32>,
+    pub(super) biome: Biome,
     forest_density: f32,
-    protected_spawn: bool,
+    pub(super) protected_spawn: bool,
     /// Bord sec d'un lac : la surface est sablonneuse.
     sandy_shore: bool,
 }
@@ -48,7 +59,7 @@ const EMPTY_COLUMN: Column = Column {
     sandy_shore: false,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct ClimateGen {
     seed: u64,
     continent: Perlin,
@@ -60,6 +71,33 @@ pub(super) struct ClimateGen {
     river_level: Perlin,
     lake: Perlin,
     lake_level: Perlin,
+    caves: Caves,
+    /// Cache par générateur des plans de structures (résultat pur, sans état global).
+    structure_cache: Mutex<HashMap<(i32, i32), Option<StructurePlan>>>,
+}
+
+impl Clone for ClimateGen {
+    fn clone(&self) -> Self {
+        let cache = self
+            .structure_cache
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        Self {
+            seed: self.seed,
+            continent: self.continent,
+            hills: self.hills,
+            temperature: self.temperature,
+            humidity: self.humidity,
+            mountain: self.mountain,
+            river: self.river,
+            river_level: self.river_level,
+            lake: self.lake,
+            lake_level: self.lake_level,
+            caves: self.caves.clone(),
+            structure_cache: Mutex::new(cache),
+        }
+    }
 }
 
 impl ClimateGen {
@@ -83,7 +121,41 @@ impl ClimateGen {
             lake_level: Perlin::new(
                 hi.rotate_left(17) ^ lo.wrapping_mul(0x27D4_EB2F) ^ 0x1656_67B1,
             ),
+            caves: Caves::new(seed),
+            structure_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(super) fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// Plan de structure d'une région (validé et mis en cache pour ce générateur).
+    pub(super) fn structure_in_region(&self, rx: i32, rz: i32) -> Option<StructurePlan> {
+        let key = (rx, rz);
+        if let Ok(cache) = self.structure_cache.lock()
+            && let Some(plan) = cache.get(&key)
+        {
+            return *plan;
+        }
+        let plan = structures::compute_structure_plan(self, rx, rz);
+        if let Ok(mut cache) = self.structure_cache.lock() {
+            cache.insert(key, plan);
+        }
+        plan
+    }
+
+    /// Vrai si la colonne `(x, z)` est dans l'emprise (avec marge) d'une structure validée.
+    /// Avec 20 blocs de marge dans la région, un point proche d'une emprise est forcément dans
+    /// la même région que celle-ci.
+    fn tree_blocked_by_structure(&self, x: i32, z: i32, margin: i32) -> bool {
+        let rx = x.div_euclid(structures::REGION_SIZE);
+        let rz = z.div_euclid(structures::REGION_SIZE);
+        let Some(plan) = self.structure_in_region(rx, rz) else {
+            return false;
+        };
+        (x - plan.origin[0]).abs() <= plan.radius + margin
+            && (z - plan.origin[1]).abs() <= plan.radius + margin
     }
 
     /// Altitude de la première case d'air (ou d'eau) au-dessus du sol solide.
@@ -104,6 +176,71 @@ impl ClimateGen {
     /// Densité de forêt dans `[0, 1]` (humidité lissée).
     pub(super) fn forest_density(&self, x: i32, z: i32) -> f32 {
         self.evaluate_column(x, z).forest_density
+    }
+
+    /// Épaisseur du toit rocheux des grottes dans une colonne : 10 blocs sous l'eau et près
+    /// des côtes, 6 blocs ailleurs.
+    fn cave_roof_at(&self, x: i32, z: i32, column: &Column) -> i32 {
+        let mut near_coast = column.water_top.is_some() || column.biome == Biome::Plage;
+        if !near_coast {
+            'scan: for dz in -2..=2 {
+                for dx in -2..=2 {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    if self.evaluate_column(x + dx, z + dz).water_top.is_some() {
+                        near_coast = true;
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        if near_coast {
+            CAVE_ROOF_COAST
+        } else {
+            CAVE_ROOF
+        }
+    }
+
+    /// Minerai effectivement généré en `(x, y, z)` (mêmes règles que `generate_chunk`).
+    pub(super) fn ore_at(&self, x: i32, y: i32, z: i32) -> Option<Block> {
+        let cell_size = caves::ORE_CELL_SIZE;
+        let cell_x = x.div_euclid(cell_size);
+        let cell_y = y.div_euclid(cell_size);
+        let cell_z = z.div_euclid(cell_size);
+        let vein = caves::vein_in_cell(self.seed, cell_x, cell_y, cell_z)?;
+        let local = [
+            x.rem_euclid(cell_size) as u8,
+            y.rem_euclid(cell_size) as u8,
+            z.rem_euclid(cell_size) as u8,
+        ];
+        if !vein.offsets().contains(&local) {
+            return None;
+        }
+        let base_x = cell_x * cell_size;
+        let base_y = cell_y * cell_size;
+        let base_z = cell_z * cell_size;
+        for offset in vein.offsets() {
+            let wx = base_x + offset[0] as i32;
+            let wy = base_y + offset[1] as i32;
+            let wz = base_z + offset[2] as i32;
+            let column = self.evaluate_column(wx, wz);
+            if column.protected_spawn {
+                return None;
+            }
+            if wy < 2
+                || wy > column.height
+                || surface_block(column.biome, column.height, wy, column.sandy_shore)
+                    != Block::Stone.id()
+            {
+                return None;
+            }
+            let roof = self.cave_roof_at(wx, wz, &column);
+            if wy <= column.height - roof && self.caves.is_cave(wx, wy, wz) {
+                return None;
+            }
+        }
+        Some(vein.ore)
     }
 
     /// Arbre éventuel dont le tronc occupe `(x, z)`.
@@ -136,6 +273,10 @@ impl ClimateGen {
         if hash_unit(roll_hash) >= probability {
             return None;
         }
+        // Les arbres évitent l'emprise des structures validées (marge de 2 blocs).
+        if self.tree_blocked_by_structure(x, z, 2) {
+            return None;
+        }
         let trunk_hash = hash2(x, z, self.seed ^ 0x5452_554E);
         let trunk = 4 + (trunk_hash % 2) as i32;
         Some(Tree {
@@ -146,7 +287,7 @@ impl ClimateGen {
     }
 
     /// Évalue une colonne : climat, relief, biomes pondérés, spawn protégé, rivières et lacs.
-    fn evaluate_column(&self, x: i32, z: i32) -> Column {
+    pub(super) fn evaluate_column(&self, x: i32, z: i32) -> Column {
         let fx = x as f64;
         let fz = z as f64;
         let continent = normalized_fbm(&self.continent, fx, fz, 4, 0.0065);
@@ -338,8 +479,7 @@ impl ClimateGen {
         let mut chunk = Chunk::new();
         let origin = pos.origin();
 
-        // Colonnes du chunk et de sa bordure de 2 blocs (houppiers), évaluées une seule fois.
-        const EXT: usize = CHUNK_SIZE + 4;
+        // Colonnes du chunk et de sa bordure de 2 blocs (houppiers, côtes), évaluées une seule fois.
         let mut columns = [[EMPTY_COLUMN; EXT]; EXT];
         for (iz, row) in columns.iter_mut().enumerate() {
             for (ix, cell) in row.iter_mut().enumerate() {
@@ -350,9 +490,13 @@ impl ClimateGen {
         for lz in 0..CHUNK_SIZE {
             for lx in 0..CHUNK_SIZE {
                 let column = columns[lz + 2][lx + 2];
+                let cave_roof = cave_roof_in_grid(column, &columns, lx + 2, lz + 2);
+                let cave_top = column.height - cave_roof;
+                let wx = origin.x + lx as i32;
+                let wz = origin.z + lz as i32;
                 for ly in 0..CHUNK_SIZE {
                     let wy = origin.y + ly as i32;
-                    let id = if column
+                    let mut id = if column
                         .water_top
                         .is_some_and(|top| wy > column.height && wy <= top)
                     {
@@ -360,8 +504,60 @@ impl ClimateGen {
                     } else {
                         surface_block(column.biome, column.height, wy, column.sandy_shore)
                     };
+                    // Grottes : uniquement dans la pierre, sous le toit rocheux, hors spawn.
+                    if id == Block::Stone.id()
+                        && !column.protected_spawn
+                        && wy >= 2
+                        && wy <= cave_top
+                        && self.caves.is_cave(wx, wy, wz)
+                    {
+                        id = Block::Air.id();
+                    }
                     if id != Block::Air.id() {
                         chunk.set(lx, ly, lz, id);
+                    }
+                }
+            }
+        }
+
+        // Minerais : filons déterministes de 3 à 8 blocs, uniquement dans la pierre restante
+        // et jamais dans la zone de spawn protégée. Un filon touché par une grotte est ignoré
+        // en entier pour ne pas couper les parois.
+        let cells = CHUNK_SIZE_I / caves::ORE_CELL_SIZE;
+        let cell_x0 = origin.x.div_euclid(caves::ORE_CELL_SIZE);
+        let cell_y0 = origin.y.div_euclid(caves::ORE_CELL_SIZE);
+        let cell_z0 = origin.z.div_euclid(caves::ORE_CELL_SIZE);
+        for cly in 0..cells {
+            for clz in 0..cells {
+                for clx in 0..cells {
+                    let Some(vein) =
+                        caves::vein_in_cell(self.seed, cell_x0 + clx, cell_y0 + cly, cell_z0 + clz)
+                    else {
+                        continue;
+                    };
+                    let base_lx = clx * caves::ORE_CELL_SIZE;
+                    let base_ly = cly * caves::ORE_CELL_SIZE;
+                    let base_lz = clz * caves::ORE_CELL_SIZE;
+                    let mut intact = true;
+                    for offset in vein.offsets() {
+                        let lx = (base_lx + offset[0] as i32) as usize;
+                        let ly = (base_ly + offset[1] as i32) as usize;
+                        let lz = (base_lz + offset[2] as i32) as usize;
+                        if columns[lz + 2][lx + 2].protected_spawn
+                            || chunk.get(lx, ly, lz) != Block::Stone.id()
+                        {
+                            intact = false;
+                            break;
+                        }
+                    }
+                    if !intact {
+                        continue;
+                    }
+                    for offset in vein.offsets() {
+                        let lx = (base_lx + offset[0] as i32) as usize;
+                        let ly = (base_ly + offset[1] as i32) as usize;
+                        let lz = (base_lz + offset[2] as i32) as usize;
+                        chunk.set(lx, ly, lz, vein.ore.id());
                     }
                 }
             }
@@ -384,8 +580,60 @@ impl ClimateGen {
             }
         }
 
+        // Structures : régions dont la boîte englobante (rayon maximal 24 blocs) recoupe
+        // le chunk. Elles sont estampillées après les arbres et écrasent ce qui dépasse.
+        let min_rx =
+            (origin.x - structures::MAX_STRUCTURE_RADIUS).div_euclid(structures::REGION_SIZE);
+        let max_rx = (origin.x + CHUNK_SIZE_I - 1 + structures::MAX_STRUCTURE_RADIUS)
+            .div_euclid(structures::REGION_SIZE);
+        let min_rz =
+            (origin.z - structures::MAX_STRUCTURE_RADIUS).div_euclid(structures::REGION_SIZE);
+        let max_rz = (origin.z + CHUNK_SIZE_I - 1 + structures::MAX_STRUCTURE_RADIUS)
+            .div_euclid(structures::REGION_SIZE);
+        for rz in min_rz..=max_rz {
+            for rx in min_rx..=max_rx {
+                let Some(plan) = self.structure_in_region(rx, rz) else {
+                    continue;
+                };
+                if plan.max_x() < origin.x
+                    || plan.min_x() >= origin.x + CHUNK_SIZE_I
+                    || plan.max_z() < origin.z
+                    || plan.min_z() >= origin.z + CHUNK_SIZE_I
+                {
+                    continue;
+                }
+                structures::stamp_structure(&plan, &mut chunk, origin, |wx, wz| {
+                    let ix = (wx - origin.x + 2) as usize;
+                    let iz = (wz - origin.z + 2) as usize;
+                    columns[iz][ix].height
+                });
+            }
+        }
+
         chunk.mesh_dirty = true;
         chunk
+    }
+}
+
+/// Épaisseur du toit rocheux des grottes pour une colonne du chunk (côtes dans un rayon de 2).
+fn cave_roof_in_grid(column: Column, columns: &[[Column; EXT]; EXT], ix: usize, iz: usize) -> i32 {
+    let mut near_coast = column.water_top.is_some() || column.biome == Biome::Plage;
+    if !near_coast {
+        'scan: for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let gx = (ix as i32 + dx) as usize;
+                let gz = (iz as i32 + dz) as usize;
+                if columns[gz][gx].water_top.is_some() {
+                    near_coast = true;
+                    break 'scan;
+                }
+            }
+        }
+    }
+    if near_coast {
+        CAVE_ROOF_COAST
+    } else {
+        CAVE_ROOF
     }
 }
 
@@ -493,5 +741,96 @@ mod tests {
             Block::from_id(surface_block(Biome::Foret, 30, 28, true)).unwrap(),
             Block::Dirt
         );
+    }
+
+    #[test]
+    fn caves_and_ores_only_change_stone_and_follow_the_rules() {
+        let generator = ClimateGen::new(2026);
+        let sample = [
+            (0, 0, 0),
+            (0, 1, 0),
+            (0, 2, 0),
+            (1, 0, 0),
+            (-1, 1, 1),
+            (2, 2, 0),
+        ];
+        let mut cave_blocks = 0usize;
+        let mut ore_counts = [0usize; 4];
+        for (cx, cy, cz) in sample {
+            let pos = ChunkPos::new(cx, cy, cz);
+            let chunk = generator.generate_chunk(pos);
+            let origin = pos.origin();
+            for lz in 0..CHUNK_SIZE {
+                for lx in 0..CHUNK_SIZE {
+                    let wx = origin.x + lx as i32;
+                    let wz = origin.z + lz as i32;
+                    let column = generator.evaluate_column(wx, wz);
+                    let roof = generator.cave_roof_at(wx, wz, &column);
+                    for ly in 0..CHUNK_SIZE {
+                        let wy = origin.y + ly as i32;
+                        let actual = chunk.get(lx, ly, lz);
+                        let expected = if column
+                            .water_top
+                            .is_some_and(|top| wy > column.height && wy <= top)
+                        {
+                            Block::Water.id()
+                        } else {
+                            surface_block(column.biome, column.height, wy, column.sandy_shore)
+                        };
+                        if actual == expected {
+                            continue;
+                        }
+                        // Les arbres (feuilles et troncs) sont ajoutés après les minerais.
+                        if expected == Block::Air.id()
+                            && (actual == Block::Leaves.id() || actual == Block::Log.id())
+                        {
+                            continue;
+                        }
+                        assert_eq!(
+                            expected,
+                            Block::Stone.id(),
+                            "seule la pierre peut changer en ({wx},{wy},{wz}) : {expected:?} -> {actual:?}"
+                        );
+                        assert!(
+                            !column.protected_spawn,
+                            "spawn protégé modifié en ({wx},{wy},{wz})"
+                        );
+                        if actual == Block::Air.id() {
+                            assert!(
+                                wy >= 2 && wy <= column.height - roof,
+                                "grotte hors des bornes en ({wx},{wy},{wz}) : surface {}, toit {roof}",
+                                column.height
+                            );
+                            assert!(generator.caves.is_cave(wx, wy, wz));
+                            cave_blocks += 1;
+                        } else {
+                            let ore = Block::from_id(actual).expect("bloc connu");
+                            let (min_y, max_y) = caves::ore_depth_range(ore).expect("minerai");
+                            assert!((min_y..=max_y).contains(&wy));
+                            let carved = wy >= 2
+                                && wy <= column.height - roof
+                                && generator.caves.is_cave(wx, wy, wz);
+                            assert!(!carved, "minerai dans une grotte en ({wx},{wy},{wz})");
+                            assert_eq!(generator.ore_at(wx, wy, wz), Some(ore));
+                            let index = match ore {
+                                Block::CoalOre => 0,
+                                Block::IronOre => 1,
+                                Block::CopperOre => 2,
+                                Block::GoldOre => 3,
+                                _ => unreachable!(),
+                            };
+                            ore_counts[index] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cave_blocks > 0, "aucune grotte dans l'échantillon");
+        for (index, &count) in ore_counts.iter().enumerate() {
+            assert!(
+                count > 0,
+                "minerai {index} absent de l'échantillon : {ore_counts:?}"
+            );
+        }
     }
 }

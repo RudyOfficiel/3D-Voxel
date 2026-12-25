@@ -37,8 +37,8 @@ use crate::gameplay::{build_creature_mesh, build_drop_mesh, load_game};
 use crate::player::model::build_player_mesh;
 use crate::ui;
 use session::{
-    Session, apply_playing_actions, exit_save, feet_center, handle_session_key, new_session,
-    refresh_workbench, session_from_loaded, tick_timers, update_session,
+    Session, apply_chest_action, apply_playing_actions, exit_save, feet_center, handle_session_key,
+    new_session, refresh_workbench, session_from_loaded, tick_timers, update_session,
 };
 
 /// Chunks générés et maillages envoyés au GPU par trame pendant le chargement initial.
@@ -486,6 +486,7 @@ impl GameApp {
         let mut settings_action = ui::SettingsAction::default();
         let mut pause_action = ui::PauseAction::default();
         let mut inventory_action = ui::InventoryAction::default();
+        let mut chest_action = ui::ChestAction::default();
         let mut death_action = ui::DeathAction::default();
         let ingame_settings = self.ingame_settings;
         let mut ui_frame = {
@@ -549,6 +550,15 @@ impl GameApp {
                                     session.world.name(),
                                     session.world.seed(),
                                     status,
+                                );
+                            }
+                        } else if let Some(pos) = session.open_chest {
+                            if let Some(chest) = session.chests.get(pos) {
+                                chest_action = ui::chest_window(
+                                    ctx,
+                                    atlas_ui,
+                                    chest,
+                                    &session.player.inventory,
                                 );
                             }
                         } else if session.inventory_open {
@@ -624,6 +634,9 @@ impl GameApp {
                     lock_after = outcome.lock_cursor;
                     exit_after = outcome.exit;
                     to_menu = outcome.to_menu;
+                    if apply_chest_action(session, &chest_action) {
+                        lock_after = Some(true);
+                    }
                 }
                 // Sons des actions d'interface (fabrication…).
                 let action_events = self

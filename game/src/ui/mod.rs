@@ -11,6 +11,7 @@ use aube_engine::save::WorldSummary;
 use aube_engine::voxel::block::tile;
 use aube_engine::world::day_night::sky_at;
 
+use crate::chests::{CHEST_SLOTS, ChestState};
 use crate::crafting::RECIPES;
 use crate::inventory::{HOTBAR_SIZE, Inventory, ItemId, ItemStack};
 use crate::player::{MAX_HEALTH, Player};
@@ -65,6 +66,17 @@ pub struct PauseAction {
 #[derive(Debug, Default)]
 pub struct InventoryAction {
     pub craft: Option<usize>,
+    pub close: bool,
+}
+
+/// Actions demandées depuis l'interface d'un coffre.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ChestAction {
+    /// Case du coffre cliquée : déplacer sa pile vers l'inventaire.
+    pub take_from_chest: Option<usize>,
+    /// Case de l'inventaire cliquée : déplacer sa pile vers le coffre.
+    pub put_in_chest: Option<usize>,
+    pub take_all: bool,
     pub close: bool,
 }
 
@@ -1309,7 +1321,7 @@ pub fn hud(ctx: &egui::Context, atlas: TextureId, player: &Player, info: &HudInf
         painter.text(
             Pos2::new(content.center().x, content.bottom() - 15.0),
             Align2::CENTER_CENTER,
-            "ZQSD/WASD : bouger · Maj : courir · Espace : sauter · Clic gauche : casser / attaquer · Clic droit : poser / manger / nourrir / tondre · E : inventaire · Échap : pause",
+            "ZQSD/WASD : bouger · Maj : courir · Espace : sauter · Clic gauche : casser / attaquer · Clic droit : ouvrir un coffre / poser / manger / nourrir / tondre · E : inventaire · Échap : pause",
             FontId::proportional(12.5),
             Color32::from_rgba_unmultiplied(225, 230, 240, 180),
         );
@@ -1522,6 +1534,144 @@ pub fn inventory_window(
                     }
                 });
             });
+        });
+
+    action
+}
+
+/// Interface d'un coffre : grille du coffre (9 × 3), inventaire du joueur et bouton
+/// « Tout prendre ». Un clic sur une pile la déplace vers l'autre grille.
+pub fn chest_window(
+    ctx: &egui::Context,
+    atlas: TextureId,
+    chest: &ChestState,
+    inventory: &Inventory,
+) -> ChestAction {
+    let mut action = ChestAction::default();
+    let chest_slots = chest.slots();
+    let player_slots = inventory.slots();
+
+    Window::new("coffre")
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .title_bar(false)
+        .order(egui::Order::Foreground)
+        .frame(
+            Frame::NONE
+                .fill(PANEL)
+                .inner_margin(Margin::same(20))
+                .corner_radius(CornerRadius::same(16))
+                .stroke(Stroke::new(1.5, Color32::from_rgb(70, 84, 110))),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(9.0 * SLOT_SIZE + 8.0 * 5.0 + 8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Coffre").size(24.0).strong().color(GOLD));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Fermer (Échap)").size(14.0))
+                                .corner_radius(8),
+                        )
+                        .clicked()
+                    {
+                        action.close = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            let draw_slot = |ui: &mut egui::Ui, stack: Option<ItemStack>, hint: &str| {
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::splat(SLOT_SIZE), Sense::click());
+                let hovered = response.hovered();
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same(8),
+                    if hovered {
+                        Color32::from_rgb(34, 42, 58)
+                    } else {
+                        Color32::from_rgb(24, 30, 42)
+                    },
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, Color32::from_rgb(58, 68, 88)),
+                    StrokeKind::Inside,
+                );
+                if let Some(stack) = stack {
+                    draw_item_icon(ui.painter(), atlas, stack.item, rect.shrink(7.0));
+                    if stack.count > 1 {
+                        ui.painter().text(
+                            rect.right_bottom() + vec2(-4.0, -2.0),
+                            Align2::RIGHT_BOTTOM,
+                            stack.count.to_string(),
+                            FontId::proportional(13.0),
+                            Color32::WHITE,
+                        );
+                    }
+                    response.on_hover_text(format!(
+                        "{} ×{} · {hint}",
+                        stack.item.display_name(),
+                        stack.count
+                    ))
+                } else {
+                    response
+                }
+                .clicked()
+            };
+
+            Grid::new("aube_chest_grid")
+                .spacing(vec2(5.0, 5.0))
+                .show(ui, |ui| {
+                    for index in 0..CHEST_SLOTS {
+                        let stack = chest_slots.get(index).copied().flatten();
+                        if draw_slot(ui, stack, "prendre") {
+                            action.take_from_chest = Some(index);
+                        }
+                        if index % HOTBAR_SIZE == HOTBAR_SIZE - 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Inventaire").size(17.0).strong().color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Tout prendre").size(14.0))
+                                .corner_radius(8),
+                        )
+                        .clicked()
+                    {
+                        action.take_all = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            Grid::new("aube_chest_inventory_grid")
+                .spacing(vec2(5.0, 5.0))
+                .show(ui, |ui| {
+                    for (index, &stack) in player_slots.iter().enumerate() {
+                        if draw_slot(ui, stack, "déposer") {
+                            action.put_in_chest = Some(index);
+                        }
+                        if index % HOTBAR_SIZE == HOTBAR_SIZE - 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Cliquez sur une pile pour la déplacer. Si l'inventaire est plein, le reliquat reste dans le coffre.",
+                )
+                .size(12.0)
+                .color(MUTED),
+            );
         });
 
     action
@@ -1883,6 +2033,19 @@ mod tests {
             assert!(!action.close && action.craft.is_none());
         });
         assert!(!output.shapes.is_empty());
+
+        // Coffre : grille 9×3, inventaire du joueur et bouton « Tout prendre ».
+        let mut chest = crate::chests::ChestState::new();
+        chest.add_item(crate::inventory::ItemId::Coal, 5);
+        chest.add_item(crate::inventory::ItemId::StonePickaxe, 1);
+        let output = run_pass(&ctx, |ctx| {
+            let action = chest_window(ctx, atlas, &chest, &player.inventory);
+            assert_eq!(action, ChestAction::default());
+        });
+        assert!(
+            !output.shapes.is_empty(),
+            "la fenêtre de coffre doit dessiner"
+        );
 
         // Menu pause.
         let output = run_pass(&ctx, |ctx| {

@@ -31,12 +31,17 @@ pub enum ItemId {
     Berries,
     RawMeat,
     CookedMeat,
+    Coal,
+    RawIron,
+    RawCopper,
+    RawGold,
+    Chest,
 }
 
 impl ItemId {
     /// Tous les objets, dans l'ordre d'affichage (tests et outillage).
     #[allow(dead_code)]
-    pub const ALL: [ItemId; 17] = [
+    pub const ALL: [ItemId; 22] = [
         ItemId::Dirt,
         ItemId::Stone,
         ItemId::Sand,
@@ -54,6 +59,11 @@ impl ItemId {
         ItemId::Berries,
         ItemId::RawMeat,
         ItemId::CookedMeat,
+        ItemId::Coal,
+        ItemId::RawIron,
+        ItemId::RawCopper,
+        ItemId::RawGold,
+        ItemId::Chest,
     ];
 
     pub const fn display_name(self) -> &'static str {
@@ -75,6 +85,11 @@ impl ItemId {
             ItemId::Berries => "Baies",
             ItemId::RawMeat => "Viande crue",
             ItemId::CookedMeat => "Viande grillée",
+            ItemId::Coal => "Charbon",
+            ItemId::RawIron => "Fer brut",
+            ItemId::RawCopper => "Cuivre brut",
+            ItemId::RawGold => "Or brut",
+            ItemId::Chest => "Coffre",
         }
     }
 
@@ -99,6 +114,7 @@ impl ItemId {
             ItemId::Leaves => Some(Block::Leaves),
             ItemId::Planks => Some(Block::Planks),
             ItemId::CraftingTable => Some(Block::CraftingTable),
+            ItemId::Chest => Some(Block::Chest),
             _ => None,
         }
     }
@@ -115,6 +131,11 @@ impl ItemId {
             Block::Leaves => Some(ItemId::Leaves),
             Block::Planks => Some(ItemId::Planks),
             Block::CraftingTable => Some(ItemId::CraftingTable),
+            Block::CoalOre => Some(ItemId::Coal),
+            Block::IronOre => Some(ItemId::RawIron),
+            Block::CopperOre => Some(ItemId::RawCopper),
+            Block::GoldOre => Some(ItemId::RawGold),
+            Block::Chest => Some(ItemId::Chest),
             Block::Air | Block::Bedrock | Block::Water => None,
         }
     }
@@ -150,6 +171,11 @@ impl ItemId {
             ItemId::Berries => tile::BERRIES,
             ItemId::RawMeat => tile::RAW_MEAT,
             ItemId::CookedMeat => tile::COOKED_MEAT,
+            ItemId::Coal => tile::COAL,
+            ItemId::RawIron => tile::RAW_IRON,
+            ItemId::RawCopper => tile::RAW_COPPER,
+            ItemId::RawGold => tile::RAW_GOLD,
+            ItemId::Chest => tile::CHEST,
         }
     }
 }
@@ -472,7 +498,29 @@ mod tests {
         assert_eq!(ItemId::from_block(Block::Bedrock), None);
         assert_eq!(ItemId::from_block(Block::Air), None);
         assert_eq!(ItemId::CraftingTable.block(), Some(Block::CraftingTable));
+        assert_eq!(ItemId::Chest.block(), Some(Block::Chest));
+        assert_eq!(ItemId::from_block(Block::Chest), Some(ItemId::Chest));
         assert_eq!(ItemId::Stick.block(), None);
+    }
+
+    #[test]
+    fn ores_give_their_raw_items_and_are_not_placeable() {
+        for (block, item) in [
+            (Block::CoalOre, ItemId::Coal),
+            (Block::IronOre, ItemId::RawIron),
+            (Block::CopperOre, ItemId::RawCopper),
+            (Block::GoldOre, ItemId::RawGold),
+        ] {
+            assert_eq!(ItemId::from_block(block), Some(item));
+            assert_eq!(item.block(), None);
+            assert_eq!(item.food_nutrition(), None);
+            assert!(!item.is_tool());
+            assert_eq!(item.max_stack(), MAX_STACK);
+            assert!(item.icon_tile() < tile::TILE_COUNT);
+            assert!(!item.display_name().is_empty());
+        }
+        assert!(ItemId::ALL.contains(&ItemId::Coal));
+        assert!(ItemId::ALL.contains(&ItemId::RawGold));
     }
 
     #[test]

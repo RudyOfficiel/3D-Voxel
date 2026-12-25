@@ -11,6 +11,7 @@
 
 mod app;
 mod audio;
+mod chests;
 mod crafting;
 mod gameplay;
 mod inventory;
@@ -46,7 +47,7 @@ COMMANDES EN JEU :
     Maj                  Courir
     Espace               Sauter
     Clic gauche          Casser un bloc (maintenir) / attaquer une créature
-    Clic droit           Poser un bloc, manger, nourrir un Sylvain (baies) ou le tondre
+    Clic droit           Poser un bloc, ouvrir un coffre, manger, nourrir un Sylvain ou le tondre
     1 à 9                Choisir une case de la barre rapide
     E                    Inventaire et artisanat
     Échap                Pause

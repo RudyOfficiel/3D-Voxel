@@ -2,13 +2,18 @@
 //!
 //! Deux versions coexistent :
 //! - version 1 (`legacy`) : générateur de la v0.2.0, figé pour les anciennes sauvegardes ;
-//! - version 2 (`climate`) : climat, biomes, transitions douces et spawn protégé (v0.3.0).
+//! - version 2 (`climate`) : climat, biomes, transitions douces, spawn protégé, eau,
+//!   grottes, minerais et structures (v0.3.0).
 //!
 //! `WorldGen::new(seed)` utilise la dernière version ; `WorldGen::new_versioned(seed, version)`
 //! permet de reconstruire exactement le terrain d'un ancien monde.
 
+pub mod caves;
 pub mod climate;
 pub mod legacy;
+pub mod structures;
+
+pub use structures::{StructureKind, StructurePlan, structure_in_region};
 
 use glam::IVec3;
 
@@ -161,6 +166,25 @@ impl WorldGen {
         }
     }
 
+    /// Minerai effectivement présent en `(x, y, z)` dans le monde généré, s'il y en a un.
+    ///
+    /// Le générateur historique v1 n'a ni grotte ni minerai : il renvoie toujours `None`.
+    pub fn ore_at(&self, x: i32, y: i32, z: i32) -> Option<Block> {
+        match &self.inner {
+            Generator::Legacy(_) => None,
+            Generator::V2(generator) => generator.ore_at(x, y, z),
+        }
+    }
+
+    /// Plan de structure d'une région `(rx, rz)` (8×8 chunks), s'il existe et si le site est
+    /// valide. Renvoie toujours `None` pour le générateur historique v1.
+    pub fn structure_in_region(&self, rx: i32, rz: i32) -> Option<StructurePlan> {
+        match &self.inner {
+            Generator::Legacy(_) => None,
+            Generator::V2(generator) => generator.structure_in_region(rx, rz),
+        }
+    }
+
     /// Arbre éventuel dont le tronc occupe la colonne `(x, z)`.
     pub fn tree_at(&self, x: i32, z: i32) -> Option<Tree> {
         match &self.inner {
@@ -263,6 +287,7 @@ pub(super) fn stamp_tree(chunk: &mut Chunk, origin: IVec3, tx: i32, tz: i32, tre
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voxel::chunk::CHUNK_SIZE;
 
     fn fnv_chunk(chunk: &Chunk) -> u64 {
         let mut hash = 14695981039346656037u64;
@@ -276,6 +301,16 @@ mod tests {
     }
 
     fn assert_send_sync<T: Send + Sync>() {}
+
+    fn ore_slot(block: Block) -> Option<(usize, i32, i32)> {
+        match block {
+            Block::CoalOre => Some((0, 6, 35)),
+            Block::IronOre => Some((1, 4, 30)),
+            Block::CopperOre => Some((2, 8, 32)),
+            Block::GoldOre => Some((3, 2, 14)),
+            _ => None,
+        }
+    }
 
     #[test]
     fn generator_is_send_sync() {
@@ -678,5 +713,361 @@ mod tests {
             checked >= 1,
             "aucun arbre à cheval sur une frontière trouvé"
         );
+    }
+
+    #[test]
+    fn v2_caves_stay_below_surface_and_out_of_protected_spawn() {
+        let sample = [
+            (0, 0, 0),
+            (0, 1, 0),
+            (0, 2, 0),
+            (1, 0, 0),
+            (-1, 1, 0),
+            (1, 1, 2),
+        ];
+        for seed in [2026u64, 1234, 42, 7, 99] {
+            let generator = WorldGen::new(seed);
+            let mut caves = 0usize;
+            for (cx, cy, cz) in sample {
+                let pos = ChunkPos::new(cx, cy, cz);
+                let chunk = generator.generate_chunk(pos);
+                let origin = pos.origin();
+                for lz in 0..CHUNK_SIZE {
+                    for lx in 0..CHUNK_SIZE {
+                        let wx = origin.x + lx as i32;
+                        let wz = origin.z + lz as i32;
+                        let height = generator.height_at(wx, wz);
+                        let water = generator.water_top_at(wx, wz);
+                        let dx = wx - SPAWN_X;
+                        let dz = wz - SPAWN_Z;
+                        let protected = dx * dx + dz * dz <= 36;
+                        for ly in 0..CHUNK_SIZE {
+                            let wy = origin.y + ly as i32;
+                            if wy >= 1 && wy <= height && chunk.get(lx, ly, lz) == Block::Air.id() {
+                                caves += 1;
+                                assert!(wy >= 2, "grotte dans la roche-mère : {wy}");
+                                assert!(
+                                    height - wy >= 6,
+                                    "toit trop mince en ({wx},{wy},{wz}) : surface {height}"
+                                );
+                                assert!(
+                                    !protected,
+                                    "grotte dans le spawn protégé en ({wx},{wy},{wz})"
+                                );
+                                if water.is_some() {
+                                    assert!(
+                                        height - wy >= 10,
+                                        "toit sous l'eau < 10 en ({wx},{wy},{wz})"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(caves > 0, "seed {seed} : aucune grotte générée");
+        }
+    }
+
+    #[test]
+    fn v2_ores_appear_in_ranges_and_match_ore_at() {
+        let sample = [(0, 0, 0), (0, 1, 0), (1, 0, 0), (-1, 0, 1), (2, 1, 0)];
+        let mut totals = [0usize; 4];
+        for seed in [2026u64, 1234, 42] {
+            let generator = WorldGen::new(seed);
+            for &(cx, cy, cz) in &sample {
+                let pos = ChunkPos::new(cx, cy, cz);
+                let chunk = generator.generate_chunk(pos);
+                let origin = pos.origin();
+                let check_all = seed == 2026 && pos == ChunkPos::new(0, 0, 0);
+                for lz in 0..CHUNK_SIZE {
+                    for lx in 0..CHUNK_SIZE {
+                        let wx = origin.x + lx as i32;
+                        let wz = origin.z + lz as i32;
+                        let dx = wx - SPAWN_X;
+                        let dz = wz - SPAWN_Z;
+                        for ly in 0..CHUNK_SIZE {
+                            let wy = origin.y + ly as i32;
+                            let block = Block::from_id(chunk.get(lx, ly, lz)).unwrap();
+                            if let Some((index, min_y, max_y)) = ore_slot(block) {
+                                assert!(
+                                    (min_y..=max_y).contains(&wy),
+                                    "{block:?} hors plage à y = {wy}"
+                                );
+                                assert!(
+                                    dx * dx + dz * dz > 36,
+                                    "minerai dans le spawn protégé en ({wx},{wy},{wz})"
+                                );
+                                assert_eq!(
+                                    generator.ore_at(wx, wy, wz),
+                                    Some(block),
+                                    "ore_at incohérent en ({wx},{wy},{wz}) pour {block:?}"
+                                );
+                                totals[index] += 1;
+                            } else if check_all {
+                                assert_eq!(
+                                    generator.ore_at(wx, wy, wz),
+                                    None,
+                                    "ore_at doit correspondre au chunk en ({wx},{wy},{wz})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (index, &count) in totals.iter().enumerate() {
+            assert!(
+                count > 0,
+                "minerai {index} absent de l'échantillon : {totals:?}"
+            );
+        }
+        assert!(
+            totals[0] > totals[3],
+            "le charbon doit être plus commun que l'or"
+        );
+    }
+
+    #[test]
+    fn v2_generation_is_identical_across_workers() {
+        let generator = WorldGen::new(2026);
+        let positions = vec![
+            ChunkPos::new(0, 0, 0),
+            ChunkPos::new(0, 1, 0),
+            ChunkPos::new(-1, 1, 2),
+            ChunkPos::new(2, 0, -1),
+        ];
+        let expected: Vec<Vec<BlockId>> = positions
+            .iter()
+            .map(|&pos| generator.generate_chunk(pos).blocks().to_vec())
+            .collect();
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let generator = generator.clone();
+                let positions = positions.clone();
+                std::thread::spawn(move || {
+                    positions
+                        .iter()
+                        .map(|&pos| generator.generate_chunk(pos).blocks().to_vec())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for handle in handles {
+            let got = handle.join().expect("worker de génération");
+            assert_eq!(got, expected, "mêmes blocs avec plusieurs workers");
+        }
+    }
+
+    fn box_spawn_distance(plan: &StructurePlan) -> i32 {
+        let dx = if SPAWN_X < plan.min_x() {
+            plan.min_x() - SPAWN_X
+        } else if SPAWN_X > plan.max_x() {
+            SPAWN_X - plan.max_x()
+        } else {
+            0
+        };
+        let dz = if SPAWN_Z < plan.min_z() {
+            plan.min_z() - SPAWN_Z
+        } else if SPAWN_Z > plan.max_z() {
+            SPAWN_Z - plan.max_z()
+        } else {
+            0
+        };
+        dx.max(dz)
+    }
+
+    fn find_plan(kind: StructureKind) -> Option<(WorldGen, StructurePlan)> {
+        for seed in [2026u64, 1234, 42, 7, 99, 5, 17, 2025] {
+            let generator = WorldGen::new(seed);
+            for rz in -4..=4 {
+                for rx in -4..=4 {
+                    if let Some(plan) = generator.structure_in_region(rx, rz)
+                        && plan.kind == kind
+                    {
+                        return Some((generator, plan));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn v2_structures_are_valid_deterministic_and_do_not_overlap() {
+        let mut counts = [0usize; 3];
+        let mut sample_plans = Vec::new();
+        let mut representative: [Option<(WorldGen, StructurePlan)>; 3] = [None, None, None];
+        for seed in [2026u64, 1234, 42] {
+            let generator = WorldGen::new(seed);
+            for rz in -2..=2 {
+                for rx in -2..=2 {
+                    let plan = generator.structure_in_region(rx, rz);
+                    assert_eq!(
+                        plan,
+                        generator.structure_in_region(rx, rz),
+                        "structure_in_region doit être déterministe"
+                    );
+                    let Some(plan) = plan else {
+                        continue;
+                    };
+                    let index = match plan.kind {
+                        StructureKind::Ruine => 0,
+                        StructureKind::Camp => 1,
+                        StructureKind::Village => 2,
+                    };
+                    counts[index] += 1;
+                    sample_plans.push((seed, plan));
+                    if representative[index].is_none() {
+                        representative[index] = Some((generator.clone(), plan));
+                    }
+                    let region_x = rx * structures::REGION_SIZE;
+                    let region_z = rz * structures::REGION_SIZE;
+                    assert!(
+                        plan.min_x() >= region_x + structures::REGION_MARGIN
+                            && plan.max_x()
+                                <= (rx + 1) * structures::REGION_SIZE
+                                    - 1
+                                    - structures::REGION_MARGIN
+                            && plan.min_z() >= region_z + structures::REGION_MARGIN
+                            && plan.max_z()
+                                <= (rz + 1) * structures::REGION_SIZE
+                                    - 1
+                                    - structures::REGION_MARGIN,
+                        "structure hors marge de région : {plan:?}"
+                    );
+                    assert!(
+                        box_spawn_distance(&plan) >= structures::SPAWN_CLEARANCE,
+                        "structure trop proche du spawn : {plan:?}"
+                    );
+                    assert!(
+                        plan.kind
+                            .allowed_in(generator.biome_at(plan.origin[0], plan.origin[1])),
+                        "biome interdit pour {:?}",
+                        plan.kind
+                    );
+                    assert!(
+                        plan.radius <= structures::MAX_STRUCTURE_RADIUS,
+                        "rayon au-delà du maximum"
+                    );
+                }
+            }
+        }
+        for (index, &count) in counts.iter().enumerate() {
+            assert!(count > 0, "type de structure {index} absent : {counts:?}");
+        }
+        assert!(
+            sample_plans.len() >= 6,
+            "trop peu de structures : {}",
+            sample_plans.len()
+        );
+        // Dans un même monde, les emprises de deux régions différentes ne se chevauchent jamais.
+        for (i, (seed_a, a)) in sample_plans.iter().enumerate() {
+            for (seed_b, b) in &sample_plans[i + 1..] {
+                if seed_a != seed_b {
+                    continue;
+                }
+                let disjoint = a.max_x() < b.min_x()
+                    || b.max_x() < a.min_x()
+                    || a.max_z() < b.min_z()
+                    || b.max_z() < a.min_z();
+                assert!(disjoint, "structures qui se chevauchent : {a:?} et {b:?}");
+            }
+        }
+        // Site sec et pente douce sur toutes les colonnes pour un exemple de chaque type.
+        for entry in representative.into_iter().flatten() {
+            let (generator, plan) = entry;
+            for dz in -plan.radius..=plan.radius {
+                for dx in -plan.radius..=plan.radius {
+                    let x = plan.origin[0] + dx;
+                    let z = plan.origin[1] + dz;
+                    assert!(
+                        generator.water_top_at(x, z).is_none(),
+                        "colonne sous l'eau dans {:?} en ({x}, {z})",
+                        plan.kind
+                    );
+                }
+            }
+            let mut min_h = i32::MAX;
+            let mut max_h = i32::MIN;
+            for &(dx, dz) in structures::layout_for(&plan).keys() {
+                let h = generator.height_at(plan.origin[0] + dx, plan.origin[1] + dz);
+                min_h = min_h.min(h);
+                max_h = max_h.max(h);
+            }
+            assert!(
+                max_h - min_h <= structures::MAX_SITE_SLOPE,
+                "pente trop forte pour {:?} : {min_h}..{max_h}",
+                plan.kind
+            );
+        }
+    }
+
+    #[test]
+    fn v2_structure_chunks_match_across_workers_and_hold_chests() {
+        for kind in [
+            StructureKind::Ruine,
+            StructureKind::Camp,
+            StructureKind::Village,
+        ] {
+            let (generator, plan) = find_plan(kind)
+                .unwrap_or_else(|| panic!("aucune structure {kind:?} trouvée dans l'échantillon"));
+            let layout = structures::layout_for(&plan);
+            let mut chest_positions = Vec::new();
+            for (&(dx, dz), pieces) in &layout {
+                for (&dy, &id) in pieces {
+                    if id == Block::Chest.id() {
+                        chest_positions.push((
+                            plan.origin[0] + dx,
+                            plan.ground_y + dy,
+                            plan.origin[1] + dz,
+                        ));
+                    }
+                }
+            }
+            match kind {
+                StructureKind::Ruine | StructureKind::Camp => assert_eq!(chest_positions.len(), 1),
+                StructureKind::Village => {
+                    assert!((1..=2).contains(&chest_positions.len()))
+                }
+            }
+            for &(cx, cy, cz) in &chest_positions {
+                let (pos, local) = ChunkPos::from_world(cx, cy, cz);
+                let chunk = generator.generate_chunk(pos);
+                assert_eq!(
+                    chunk.get(local[0], local[1], local[2]),
+                    Block::Chest.id(),
+                    "coffre absent en ({cx}, {cy}, {cz}) pour {kind:?}"
+                );
+                let (below_pos, below_local) = ChunkPos::from_world(cx, cy - 1, cz);
+                let below = generator.generate_chunk(below_pos);
+                let below_id = below.get(below_local[0], below_local[1], below_local[2]);
+                assert!(
+                    crate::voxel::block::is_solid_id(below_id) && below_id != Block::Chest.id(),
+                    "coffre non posé sur un solide en ({cx}, {cy}, {cz})"
+                );
+            }
+
+            // Cohérence aux frontières : une zone de 2×2 chunks autour de la structure,
+            // générée d'un bloc puis chunk par chunk avec un générateur neuf, est identique.
+            let center_cx = plan.origin[0].div_euclid(CHUNK_SIZE_I);
+            let center_cz = plan.origin[1].div_euclid(CHUNK_SIZE_I);
+            let cy0 = plan.ground_y.div_euclid(CHUNK_SIZE_I);
+            let cy1 = (plan.ground_y + 7).div_euclid(CHUNK_SIZE_I);
+            for cz in [center_cz - 1, center_cz] {
+                for cx in [center_cx - 1, center_cx] {
+                    for cy in cy0..=cy1 {
+                        let pos = ChunkPos::new(cx, cy, cz);
+                        let shared = generator.generate_chunk(pos);
+                        let isolated = WorldGen::new(generator.seed()).generate_chunk(pos);
+                        assert_eq!(
+                            shared.blocks(),
+                            isolated.blocks(),
+                            "chunk ({cx}, {cy}, {cz}) différent en génération isolée pour {kind:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

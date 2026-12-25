@@ -190,17 +190,28 @@ impl Player {
         let base = match block {
             Block::Leaves => 0.25,
             Block::Grass | Block::Dirt | Block::Sand => 0.40,
-            Block::Planks | Block::CraftingTable => 0.60,
+            Block::Planks | Block::CraftingTable | Block::Chest => 0.60,
             Block::Log => 0.90,
             Block::Stone => 1.25,
             Block::Sandstone => 1.05,
+            Block::CoalOre | Block::IronOre | Block::CopperOre => 1.4,
+            Block::GoldOre => 1.8,
             Block::Air | Block::Bedrock | Block::Water => return f32::INFINITY,
         };
         match (self.held_item(), block) {
-            (Some(ItemId::StonePickaxe), Block::Stone | Block::Sandstone) => base * 0.45,
-            (Some(ItemId::StoneAxe), Block::Log | Block::Planks | Block::CraftingTable) => {
-                base * 0.5
-            }
+            (
+                Some(ItemId::StonePickaxe),
+                Block::Stone
+                | Block::Sandstone
+                | Block::CoalOre
+                | Block::IronOre
+                | Block::CopperOre
+                | Block::GoldOre,
+            ) => base * 0.45,
+            (
+                Some(ItemId::StoneAxe),
+                Block::Log | Block::Planks | Block::CraftingTable | Block::Chest,
+            ) => base * 0.5,
             _ => base,
         }
     }
@@ -689,6 +700,27 @@ mod tests {
         assert!(player.attack_damage() > sword_damage);
         assert!(player.mining_time_for(Block::Bedrock).is_infinite());
         assert!(player.mining_time_for(Block::Water).is_infinite());
+    }
+
+    #[test]
+    fn ores_have_slow_mining_times_sped_up_by_the_pickaxe() {
+        let mut player = Player::new(Vec3::ZERO);
+        assert!((player.mining_time_for(Block::CoalOre) - 1.4).abs() < 1e-5);
+        assert!((player.mining_time_for(Block::IronOre) - 1.4).abs() < 1e-5);
+        assert!((player.mining_time_for(Block::CopperOre) - 1.4).abs() < 1e-5);
+        assert!((player.mining_time_for(Block::GoldOre) - 1.8).abs() < 1e-5);
+        let bare_coal = player.mining_time_for(Block::CoalOre);
+        let bare_gold = player.mining_time_for(Block::GoldOre);
+        player.inventory.set_slot(
+            0,
+            Some(crate::inventory::ItemStack::new(ItemId::StonePickaxe, 1)),
+        );
+        player.selected = 0;
+        assert!((player.mining_time_for(Block::CoalOre) - bare_coal * 0.45).abs() < 1e-5);
+        assert!((player.mining_time_for(Block::IronOre) - bare_coal * 0.45).abs() < 1e-5);
+        assert!((player.mining_time_for(Block::CopperOre) - bare_coal * 0.45).abs() < 1e-5);
+        assert!((player.mining_time_for(Block::GoldOre) - bare_gold * 0.45).abs() < 1e-5);
+        assert!(player.mining_time_for(Block::GoldOre) > player.mining_time_for(Block::CoalOre));
     }
 
     /// Monde de test avec une piscine de 5×5 blocs et une berge d'un bloc au-dessus du fond.

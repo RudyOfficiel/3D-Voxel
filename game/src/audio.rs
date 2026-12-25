@@ -164,8 +164,14 @@ pub fn step_sound(block: Block) -> &'static str {
         Block::Grass => "step_grass",
         Block::Dirt => "step_dirt",
         Block::Sand => "step_sand",
-        Block::Stone | Block::Bedrock | Block::Sandstone => "step_stone",
-        Block::Log | Block::Planks | Block::CraftingTable => "step_wood",
+        Block::Stone
+        | Block::Bedrock
+        | Block::Sandstone
+        | Block::CoalOre
+        | Block::IronOre
+        | Block::CopperOre
+        | Block::GoldOre => "step_stone",
+        Block::Log | Block::Planks | Block::CraftingTable | Block::Chest => "step_wood",
         Block::Leaves => "step_leaves",
         Block::Water | Block::Air => "step_dirt",
     }
@@ -174,8 +180,14 @@ pub fn step_sound(block: Block) -> &'static str {
 /// Son de casse correspondant au bloc cassé.
 pub fn break_sound(block: Block) -> &'static str {
     match block {
-        Block::Stone | Block::Bedrock | Block::Sandstone => "break_stone",
-        Block::Log | Block::Planks | Block::CraftingTable => "break_wood",
+        Block::Stone
+        | Block::Bedrock
+        | Block::Sandstone
+        | Block::CoalOre
+        | Block::IronOre
+        | Block::CopperOre
+        | Block::GoldOre => "break_stone",
+        Block::Log | Block::Planks | Block::CraftingTable | Block::Chest => "break_wood",
         _ => "break_soft",
     }
 }
@@ -183,8 +195,14 @@ pub fn break_sound(block: Block) -> &'static str {
 /// Son de pose correspondant au bloc posé.
 pub fn place_sound(block: Block) -> &'static str {
     match block {
-        Block::Stone | Block::Bedrock | Block::Sandstone => "place_stone",
-        Block::Log | Block::Planks | Block::CraftingTable => "place_wood",
+        Block::Stone
+        | Block::Bedrock
+        | Block::Sandstone
+        | Block::CoalOre
+        | Block::IronOre
+        | Block::CopperOre
+        | Block::GoldOre => "place_stone",
+        Block::Log | Block::Planks | Block::CraftingTable | Block::Chest => "place_wood",
         _ => "place_soft",
     }
 }
@@ -307,6 +325,16 @@ mod tests {
         assert_eq!(place_sound(Block::Stone), "place_stone");
         assert_eq!(place_sound(Block::Planks), "place_wood");
         assert_eq!(place_sound(Block::Dirt), "place_soft");
+        for ore in [
+            Block::CoalOre,
+            Block::IronOre,
+            Block::CopperOre,
+            Block::GoldOre,
+        ] {
+            assert_eq!(step_sound(ore), "step_stone");
+            assert_eq!(break_sound(ore), "break_stone");
+            assert_eq!(place_sound(ore), "place_stone");
+        }
     }
 
     #[test]

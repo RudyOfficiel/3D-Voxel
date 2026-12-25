@@ -7,10 +7,11 @@ use aube_engine::save::{SaveError, SaveManager};
 use aube_engine::world::World;
 use aube_engine::world::day_night::WorldClock;
 
+use crate::chests::{ChestSave, Chests};
 use crate::gameplay::creature::{CreatureSave, Creatures};
 use crate::player::{Player, PlayerSave};
 
-/// Contenu de `player.json` : état du joueur et créatures du monde.
+/// Contenu de `player.json` : état du joueur, créatures et coffres du monde.
 ///
 /// Les anciennes sauvegardes (v0.1.1) contiennent directement un `PlayerSave` sans enveloppe :
 /// [`load_game`] accepte encore ce format.
@@ -19,6 +20,26 @@ struct GameSave {
     player: PlayerSave,
     #[serde(default)]
     creatures: Vec<CreatureSave>,
+    #[serde(default, deserialize_with = "deserialize_chests")]
+    chests: Vec<ChestSave>,
+}
+
+/// Lecture tolérante du champ `chests` : un tableau d'entrées valides est conservé, les
+/// entrées ou le champ mal formés sont ignorés sans perdre le reste de la sauvegarde.
+fn deserialize_chests<'de, D>(deserializer: D) -> Result<Vec<ChestSave>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let mut chests = Vec::new();
+    if let serde_json::Value::Array(entries) = value {
+        for entry in entries {
+            if let Ok(chest) = serde_json::from_value::<ChestSave>(entry) {
+                chests.push(chest);
+            }
+        }
+    }
+    Ok(chests)
 }
 
 /// Partie chargée depuis le disque.
@@ -29,11 +50,14 @@ pub struct LoadedGame {
     pub player: Option<PlayerSave>,
     /// Créatures sauvegardées (vide pour les anciennes sauvegardes ou un fichier illisible).
     pub creatures: Vec<CreatureSave>,
+    /// Coffres sauvegardés, nettoyés des entrées invalides.
+    pub chests: Vec<ChestSave>,
     /// Heure du monde sauvegardée (0..24), `None` pour les anciennes sauvegardes v0.1.x.
     pub world_time: Option<f32>,
 }
 
-/// Sauvegarde le monde (blocs modifiés), le joueur et les créatures. Renvoie le nom du dossier.
+/// Sauvegarde le monde (blocs modifiés), le joueur, les créatures et les coffres.
+/// Renvoie le nom du dossier.
 ///
 /// Si `dir_name` est fourni, la sauvegarde existante est mise à jour (l'ancienne version des blocs
 /// reste dans `blocks.bin.bak`) ; sinon un nouveau dossier est créé.
@@ -42,6 +66,7 @@ pub fn save_game(
     world: &World,
     player: &Player,
     creatures: &Creatures,
+    chests: &Chests,
     clock: &WorldClock,
     dir_name: Option<&str>,
 ) -> Result<String, SaveError> {
@@ -49,6 +74,7 @@ pub fn save_game(
     let game = GameSave {
         player: player.to_save(),
         creatures: creatures.to_save(),
+        chests: chests.to_save(),
     };
     let player_json = serde_json::to_vec_pretty(&game)
         .map_err(|err| SaveError::Corrupted(format!("player.json : {err}")))?;
@@ -82,26 +108,32 @@ pub fn load_game(
         header.generator_version,
         modifications,
     );
-    let (player, creatures) = if let Ok(game) = serde_json::from_slice::<GameSave>(&player_bytes) {
-        (Some(game.player), game.creatures)
+    let (player, creatures, chests) = if let Ok(game) =
+        serde_json::from_slice::<GameSave>(&player_bytes)
+    {
+        (Some(game.player), game.creatures, game.chests)
     } else if let Ok(player) = serde_json::from_slice::<PlayerSave>(&player_bytes) {
         // Ancienne sauvegarde (v0.1.1) : player.json ne contient que le joueur.
-        (Some(player), Vec::new())
+        (Some(player), Vec::new(), Vec::new())
     } else if player_bytes == b"{}" {
         // player.json absent : load_world l'a déjà signalé dans le journal.
-        (None, Vec::new())
+        (None, Vec::new(), Vec::new())
     } else {
         // Fichier illisible : on le signale au lieu de repartir silencieusement au spawn.
         log::warn!(
             "player.json illisible dans « {dir_name} » : état du joueur par défaut (inventaire et position perdus)"
         );
-        (None, Vec::new())
+        (None, Vec::new(), Vec::new())
     };
+    // Une sauvegarde v0.2 sans coffres donne un ensemble vide ; les entrées invalides sont
+    // nettoyées dès le chargement.
+    let chests = Chests::from_save(&chests).to_save();
     Ok(LoadedGame {
         dir_name: dir_name.to_string(),
         world,
         player,
         creatures,
+        chests,
         world_time,
     })
 }
@@ -116,6 +148,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use crate::chests::ChestState;
     use crate::gameplay::creature::CreatureKind;
     use crate::inventory::ItemId;
 
@@ -169,7 +202,16 @@ mod tests {
 
         let creatures = Creatures::new(world.seed());
         let clock = WorldClock::new(8.0, 900.0);
-        let dir_name = save_game(&saves, &world, &player, &creatures, &clock, None).unwrap();
+        let dir_name = save_game(
+            &saves,
+            &world,
+            &player,
+            &creatures,
+            &Chests::new(),
+            &clock,
+            None,
+        )
+        .unwrap();
         assert_eq!(dir_name, "ma-clairiere");
 
         let loaded = load_game(&saves, &dir_name, 2).unwrap();
@@ -217,6 +259,7 @@ mod tests {
             &world,
             &player,
             &creatures,
+            &Chests::new(),
             &WorldClock::new(8.0, 900.0),
             None,
         )
@@ -242,14 +285,32 @@ mod tests {
         let creatures = Creatures::new(world.seed());
 
         let clock = WorldClock::new(8.0, 900.0);
-        let dir = save_game(&saves, &world, &player, &creatures, &clock, None).unwrap();
+        let dir = save_game(
+            &saves,
+            &world,
+            &player,
+            &creatures,
+            &Chests::new(),
+            &clock,
+            None,
+        )
+        .unwrap();
         world.set_block(
             spawn.x as i32,
             spawn.y as i32 - 1,
             spawn.z as i32,
             Block::Air.id(),
         );
-        let dir2 = save_game(&saves, &world, &player, &creatures, &clock, Some(&dir)).unwrap();
+        let dir2 = save_game(
+            &saves,
+            &world,
+            &player,
+            &creatures,
+            &Chests::new(),
+            &clock,
+            Some(&dir),
+        )
+        .unwrap();
         assert_eq!(dir, dir2);
         assert_eq!(saves.list_worlds().len(), 1);
         let loaded = load_game(&saves, &dir, 1).unwrap();
@@ -268,6 +329,7 @@ mod tests {
             &world,
             &player,
             &Creatures::new(world.seed()),
+            &Chests::new(),
             &clock,
             None,
         )
@@ -290,6 +352,7 @@ mod tests {
             &world,
             &player,
             &Creatures::new(world.seed()),
+            &Chests::new(),
             &clock,
             None,
         )
@@ -314,6 +377,7 @@ mod tests {
             &world,
             &player,
             &Creatures::new(world.seed()),
+            &Chests::new(),
             &clock,
             None,
         )
@@ -347,6 +411,7 @@ mod tests {
             &world,
             &player,
             &Creatures::new(world.seed()),
+            &Chests::new(),
             &WorldClock::new(8.0, 900.0),
             None,
         )
@@ -378,7 +443,16 @@ mod tests {
         player.inventory.add_item(ItemId::Planks, 3);
         let creatures = Creatures::new(world.seed());
         let clock = WorldClock::new(21.5, 900.0);
-        let dir = save_game(&saves, &world, &player, &creatures, &clock, None).unwrap();
+        let dir = save_game(
+            &saves,
+            &world,
+            &player,
+            &creatures,
+            &Chests::new(),
+            &clock,
+            None,
+        )
+        .unwrap();
         let loaded = load_game(&saves, &dir, 1).unwrap();
         assert_eq!(loaded.world_time, Some(21.5));
         assert_eq!(
@@ -418,6 +492,7 @@ mod tests {
             &world,
             &player,
             &creatures,
+            &Chests::new(),
             &WorldClock::new(8.0, 900.0),
             None,
         )
@@ -464,6 +539,7 @@ mod tests {
             &world,
             &player,
             &creatures,
+            &Chests::new(),
             &WorldClock::new(8.0, 900.0),
             None,
         )
@@ -505,6 +581,7 @@ mod tests {
             &world,
             &player,
             &creatures,
+            &Chests::new(),
             &WorldClock::new(8.0, 900.0),
             None,
         )
@@ -534,5 +611,123 @@ mod tests {
         )
         .unwrap();
         assert!(load_game(&saves, &dir, 1).is_err());
+    }
+
+    #[test]
+    fn save_and_load_restore_chests() {
+        let temp = TempDir::new("chests");
+        let saves = SaveManager::new(&temp.0);
+        let world = World::new("Monde", 2026, 1);
+        let player = Player::new(world.spawn_point());
+        let creatures = Creatures::new(world.seed());
+        let clock = WorldClock::new(8.0, 900.0);
+        let pos = IVec3::new(12, 30, -5);
+        let mut state = ChestState::new();
+        state.add_item(ItemId::Coal, 7);
+        state.add_item(ItemId::RawGold, 2);
+        let mut chests = Chests::new();
+        chests.insert(pos, state.clone());
+
+        let dir = save_game(&saves, &world, &player, &creatures, &chests, &clock, None).unwrap();
+        let player_path = saves.world_dir(&dir).join("player.json");
+        let value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&player_path).unwrap()).unwrap();
+        assert_eq!(value["chests"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            value["chests"][0]["position"],
+            serde_json::json!([12, 30, -5])
+        );
+
+        let loaded = load_game(&saves, &dir, 1).unwrap();
+        assert_eq!(loaded.chests, chests.to_save());
+        let restored = Chests::from_save(&loaded.chests);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored.get(pos), Some(&state));
+    }
+
+    #[test]
+    fn legacy_save_without_chests_loads_with_an_empty_set() {
+        let temp = TempDir::new("legacy-chests");
+        let saves = SaveManager::new(&temp.0);
+        let world = World::new("Monde", 5, 1);
+        let mut player = Player::new(world.spawn_point());
+        player.inventory.add_item(ItemId::Log, 3);
+        let mut chests = Chests::new();
+        let mut state = ChestState::new();
+        state.add_item(ItemId::Coal, 4);
+        chests.insert(IVec3::new(2, 20, 2), state);
+
+        let dir = save_game(
+            &saves,
+            &world,
+            &player,
+            &Creatures::new(world.seed()),
+            &chests,
+            &WorldClock::new(8.0, 900.0),
+            None,
+        )
+        .unwrap();
+        // Sauvegarde v0.2 : player.json sans le champ `chests`.
+        let player_path = saves.world_dir(&dir).join("player.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&player_path).unwrap()).unwrap();
+        assert!(value.as_object_mut().unwrap().remove("chests").is_some());
+        fs::write(&player_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let loaded = load_game(&saves, &dir, 1).unwrap();
+        assert!(loaded.player.is_some());
+        assert!(loaded.chests.is_empty());
+        assert_eq!(
+            Player::from_save(loaded.player.unwrap())
+                .inventory
+                .count_item(ItemId::Log),
+            3
+        );
+    }
+
+    #[test]
+    fn invalid_chests_are_cleaned_when_loading() {
+        let temp = TempDir::new("bad-chests");
+        let saves = SaveManager::new(&temp.0);
+        let world = World::new("Monde", 5, 1);
+        let player = Player::new(world.spawn_point());
+        let dir = save_game(
+            &saves,
+            &world,
+            &player,
+            &Creatures::new(world.seed()),
+            &Chests::new(),
+            &WorldClock::new(8.0, 900.0),
+            None,
+        )
+        .unwrap();
+        let player_path = saves.world_dir(&dir).join("player.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&player_path).unwrap()).unwrap();
+        value["chests"] = serde_json::json!([
+            {"position": [0, 64, 0], "slots": []},
+            {"position": [0, -1, 0], "slots": []},
+            {"position": [3, 12, 4], "slots": [
+                {"item": "coal", "count": 500},
+                {"item": "objet_inconnu", "count": 1},
+                null,
+                {"count": 4}
+            ]}
+        ]);
+        fs::write(&player_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let loaded = load_game(&saves, &dir, 1).unwrap();
+        assert!(loaded.player.is_some());
+        assert_eq!(loaded.chests.len(), 1);
+        let restored = Chests::from_save(&loaded.chests);
+        assert_eq!(restored.len(), 1);
+        let state = restored.get(IVec3::new(3, 12, 4)).unwrap();
+        assert_eq!(state.slots().len(), crate::chests::CHEST_SLOTS);
+        assert_eq!(
+            state.slots()[0],
+            Some(crate::inventory::ItemStack::new(ItemId::Coal, 64))
+        );
+        assert!(state.slots()[1].is_none());
+        assert!(state.slots()[3].is_none());
     }
 }

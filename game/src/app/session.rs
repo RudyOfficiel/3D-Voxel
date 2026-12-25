@@ -16,6 +16,7 @@ use aube_engine::world::World;
 use aube_engine::world::day_night::WorldClock;
 
 use crate::audio::GameEvent;
+use crate::chests::Chests;
 use crate::crafting::RECIPES;
 use crate::gameplay::creature::{AttackEvent, CreatureKind};
 use crate::gameplay::save_game::LoadedGame;
@@ -23,7 +24,7 @@ use crate::gameplay::{Creatures, Drops, save_game};
 use crate::inventory::{HOTBAR_SIZE, ItemId};
 use crate::player::Player;
 use crate::survival::leaves_give_berries;
-use crate::ui::{DeathAction, InventoryAction, PauseAction};
+use crate::ui::{ChestAction, DeathAction, InventoryAction, PauseAction};
 
 /// Intervalle de sauvegarde automatique en jeu (secondes).
 pub(super) const AUTOSAVE_INTERVAL: f32 = 45.0;
@@ -65,6 +66,10 @@ pub(super) struct Session {
     pub(super) drops: Drops,
     pub(super) paused: bool,
     pub(super) inventory_open: bool,
+    /// Coffre ouvert par clic droit, s'il y en a un.
+    pub(super) open_chest: Option<IVec3>,
+    /// Coffres ouverts (butin tiré à la première ouverture) et coffres posés.
+    pub(super) chests: Chests,
     pub(super) near_workbench: bool,
     pub(super) mining: Option<MiningState>,
     /// Bloc visé (contour blanc), absent si une créature est visée ou si rien n'est à portée.
@@ -97,6 +102,8 @@ impl Session {
             drops: Drops::new(),
             paused: false,
             inventory_open: false,
+            open_chest: None,
+            chests: Chests::new(),
             near_workbench: false,
             mining: None,
             target_outline: None,
@@ -111,7 +118,11 @@ impl Session {
 
     /// Vrai si la simulation et les commandes de jeu sont actives.
     pub(super) fn input_locked(&self) -> bool {
-        !self.paused && !self.inventory_open && !self.player.is_dead() && !self.loading
+        !self.paused
+            && !self.inventory_open
+            && self.open_chest.is_none()
+            && !self.player.is_dead()
+            && !self.loading
     }
 
     pub(super) fn set_toast(&mut self, text: impl Into<String>) {
@@ -165,7 +176,9 @@ pub(super) fn session_from_loaded(loaded: LoadedGame, start_hour: f32, day_lengt
         None => Player::new(spawn),
     };
     let clock = WorldClock::new(loaded.world_time.unwrap_or(start_hour), day_length);
+    let chests = Chests::from_save(&loaded.chests);
     let mut session = Session::new(Some(loaded.dir_name), loaded.world, player, clock);
+    session.chests = chests;
     if !loaded.creatures.is_empty() {
         session.creatures = Creatures::from_save(seed, &loaded.creatures);
     }
@@ -179,7 +192,7 @@ pub(super) struct SessionStep {
     pub(super) unloaded: Vec<ChunkPos>,
     /// Vrai si la trame a simulé le jeu : les maillages modifiés doivent être envoyés au GPU.
     pub(super) upload_meshes: bool,
-    /// Vrai si la souris doit être libérée (joueur mort en jeu).
+    /// Vrai si la souris doit être libérée (joueur mort ou coffre ouvert en jeu).
     pub(super) unlock_cursor: bool,
 }
 
@@ -315,6 +328,10 @@ pub(super) fn update_session(
     if cursor_locked && session.player.is_dead() {
         step.unlock_cursor = true;
     }
+    // Un coffre ouvert libère aussi le curseur, comme l'inventaire.
+    if session.open_chest.is_some() {
+        step.unlock_cursor = true;
+    }
     step
 }
 
@@ -333,7 +350,10 @@ pub(super) fn handle_session_key(session: &mut Session, code: KeyCode) -> Option
     }
     match code {
         KeyCode::Escape => {
-            if session.inventory_open {
+            if session.open_chest.is_some() {
+                session.open_chest = None;
+                Some(true)
+            } else if session.inventory_open {
                 session.inventory_open = false;
                 Some(true)
             } else if session.paused {
@@ -347,7 +367,7 @@ pub(super) fn handle_session_key(session: &mut Session, code: KeyCode) -> Option
             }
         }
         KeyCode::KeyE => {
-            if session.paused {
+            if session.paused || session.open_chest.is_some() {
                 return None;
             }
             if session.inventory_open {
@@ -428,6 +448,41 @@ pub(super) fn apply_playing_actions(
     outcome
 }
 
+/// Applique les actions de l'interface d'un coffre ouvert.
+///
+/// Renvoie vrai si le coffre vient d'être fermé (la souris doit alors être recapturée).
+pub(super) fn apply_chest_action(session: &mut Session, action: &ChestAction) -> bool {
+    let Some(pos) = session.open_chest else {
+        return false;
+    };
+    if session.chests.get(pos).is_none() {
+        session.open_chest = None;
+        return true;
+    }
+    if let Some(index) = action.take_from_chest
+        && let Some(state) = session.chests.get_mut(pos)
+    {
+        let _ = state.move_slot_to_inventory(index, &mut session.player.inventory);
+    }
+    if let Some(index) = action.put_in_chest
+        && let Some(state) = session.chests.get_mut(pos)
+    {
+        let _ = state.move_inventory_slot(index, &mut session.player.inventory);
+    }
+    if action.take_all {
+        let gains = session.chests.take_all(pos, &mut session.player.inventory);
+        if !gains.is_empty() {
+            session.set_toast(format!("Récupéré : {}", describe_gains(&gains)));
+            session.push_event(GameEvent::Pickup);
+        }
+    }
+    if action.close {
+        session.open_chest = None;
+        return true;
+    }
+    false
+}
+
 /// Bloc sous les pieds du joueur (matériau du son de pas).
 fn block_below(world: &World, feet: Vec3) -> Block {
     let cell = feet_center(feet - Vec3::new(0.0, 0.1, 0.0));
@@ -450,6 +505,7 @@ pub(super) fn save_session(session: &mut Session, saves: &SaveManager) {
         &session.world,
         &session.player,
         &session.creatures,
+        &session.chests,
         &session.clock,
         session.dir_name.as_deref(),
     ) {
@@ -491,6 +547,7 @@ pub(super) fn apply_attacks(session: &mut Session, attacks: &[AttackEvent]) -> b
             .scatter_inventory(session.player.position, &mut session.player.inventory);
         session.mining = None;
         session.target_outline = None;
+        session.open_chest = None;
         true
     } else {
         false
@@ -501,6 +558,7 @@ pub(super) fn apply_attacks(session: &mut Session, attacks: &[AttackEvent]) -> b
 pub(super) fn respawn_player(session: &mut Session) {
     let spawn = session.world.spawn_point();
     session.player.respawn(spawn);
+    session.open_chest = None;
     session.camera.yaw = 0.0;
     session.set_toast("Vous vous réveillez à l'orée de la forêt…");
 }
@@ -655,6 +713,30 @@ pub(super) fn handle_interactions(
                         hit.block.z,
                         Block::Air.id(),
                     ) {
+                        let mut chest_spilled = false;
+                        if block == Block::Chest {
+                            if let Some(state) = session.chests.remove(hit.block) {
+                                for (spill_index, stack) in
+                                    state.slots().iter().flatten().enumerate()
+                                {
+                                    let offset_x = ((spill_index % 3) as f32 - 1.0) * 0.18;
+                                    let offset_z = (((spill_index / 3) % 3) as f32 - 1.0) * 0.18;
+                                    session.drops.spawn(
+                                        stack.item,
+                                        stack.count,
+                                        Vec3::new(
+                                            hit.block.x as f32 + 0.5 + offset_x,
+                                            hit.block.y as f32 + 0.35,
+                                            hit.block.z as f32 + 0.5 + offset_z,
+                                        ),
+                                    );
+                                    chest_spilled = true;
+                                }
+                            }
+                            if session.open_chest == Some(hit.block) {
+                                session.open_chest = None;
+                            }
+                        }
                         if let Some(item) = ItemId::from_block(block) {
                             let mut full = session.player.inventory.add_item(item, 1) > 0;
                             let mut berries = false;
@@ -678,6 +760,9 @@ pub(super) fn handle_interactions(
                                 session.set_toast("Baies récoltées ×1");
                             }
                         }
+                        if chest_spilled {
+                            session.set_toast("Contenu du coffre lâché au sol");
+                        }
                         session.player.attack_anim = 1.0;
                         broken_block = Some(block);
                     }
@@ -699,9 +784,25 @@ pub(super) fn handle_interactions(
         session.mining = None;
     }
 
-    // Clic droit : nourrir ou tondre un Sylvain visé, sinon manger l'aliment sélectionné,
-    // sinon poser un bloc.
+    // Clic droit : ouvrir un coffre visé à portée, sinon nourrir ou tondre un Sylvain visé,
+    // sinon manger l'aliment sélectionné, sinon poser un bloc.
     if input.was_mouse_pressed(MOUSE_RIGHT) {
+        if !creature_first
+            && let Some(hit) = block_hit
+            && session
+                .world
+                .get_block(hit.block.x, hit.block.y, hit.block.z)
+                == Block::Chest.id()
+        {
+            let _ = session
+                .chests
+                .open_or_create(session.world.seed(), hit.block);
+            session.open_chest = Some(hit.block);
+            session.inventory_open = false;
+            session.mining = None;
+            session.player.attack_anim = 0.6;
+            return;
+        }
         let selected_index = session.player.selected;
         let item = session
             .player
@@ -782,6 +883,9 @@ pub(super) fn handle_interactions(
                     {
                         session.player.inventory.consume_selected(selected_index);
                         session.player.attack_anim = 0.6;
+                        if block == Block::Chest {
+                            session.chests.insert_empty(place);
+                        }
                         let was_near = session.near_workbench;
                         refresh_workbench(session);
                         if block == Block::CraftingTable && session.near_workbench && !was_near {
@@ -801,7 +905,9 @@ pub(super) fn handle_interactions(
 mod tests {
     use super::super::test_support::TempDir;
     use super::*;
+    use crate::chests::{ChestState, loot_for_chest};
     use crate::gameplay::creature::CreatureKind;
+    use crate::inventory::{Inventory, ItemStack};
     use crate::player::MAX_HEALTH;
     use crate::survival::Survival;
     use winit::event::MouseButton;
@@ -836,6 +942,7 @@ mod tests {
                 world: World::new("Monde", 42, 2),
                 player: None,
                 creatures: Vec::new(),
+                chests: Vec::new(),
                 world_time: Some(21.25),
             },
             8.0,
@@ -855,6 +962,7 @@ mod tests {
                 world: World::new("Ancien", 7, 2),
                 player: None,
                 creatures: Vec::new(),
+                chests: Vec::new(),
                 world_time: None,
             },
             7.5,
@@ -1577,6 +1685,47 @@ mod tests {
     }
 
     #[test]
+    fn mining_each_ore_gives_its_raw_item() {
+        let cases = [
+            (Block::CoalOre, ItemId::Coal),
+            (Block::IronOre, ItemId::RawIron),
+            (Block::CopperOre, ItemId::RawCopper),
+            (Block::GoldOre, ItemId::RawGold),
+        ];
+        for (ore, item) in cases {
+            let (mut session, pose) = sky_session();
+            let target = IVec3::new(8, 61, 4);
+            assert!(
+                session
+                    .world
+                    .set_block(target.x, target.y, target.z, ore.id())
+            );
+            let mut mine = InputState::new();
+            mine.set_mouse_button(MouseButton::Left, true);
+            let mut broken = false;
+            for _ in 0..180 {
+                handle_interactions(&mut session, pose, &mine, 1.0 / 60.0);
+                let events = session.take_events();
+                if events.contains(&GameEvent::BreakBlock(ore)) {
+                    broken = true;
+                    break;
+                }
+                mine.end_frame();
+            }
+            assert!(broken, "{ore:?} doit être cassé");
+            assert_eq!(
+                session.world.get_block(target.x, target.y, target.z),
+                Block::Air.id()
+            );
+            assert_eq!(
+                session.player.inventory.count_item(item),
+                1,
+                "{ore:?} doit donner {item:?}"
+            );
+        }
+    }
+
+    #[test]
     fn placing_a_block_emits_place_event() {
         let (mut session, pose) = sky_session();
         let target = IVec3::new(8, 61, 4);
@@ -1847,5 +1996,217 @@ mod tests {
                 .iter()
                 .any(|creature| creature.young)
         );
+    }
+
+    #[test]
+    fn right_click_opens_chest_pauses_and_escape_closes_it() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 4);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Chest.id())
+        );
+        assert!(!session.chests.contains(target));
+        let expected = loot_for_chest(session.world.seed(), target);
+
+        // Clic droit à portée : le coffre s'ouvre, le butin est tiré et enregistré.
+        let mut click = InputState::new();
+        click.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &click, 1.0 / 60.0);
+        assert_eq!(session.open_chest, Some(target));
+        assert!(!session.inventory_open);
+        assert!(session.chests.contains(target));
+        assert_eq!(session.chests.get(target), Some(&expected));
+        assert!(!session.input_locked(), "simulation en pause logique");
+
+        // La simulation ne tourne pas et le curseur est libéré tant que le coffre est ouvert.
+        let hour = session.clock.hour();
+        let idle = InputState::new();
+        let step = update_session(&mut session, &idle, 1.0, 0.0026, true);
+        assert!(step.unlock_cursor);
+        assert_eq!(session.clock.hour(), hour);
+        assert_eq!(session.open_chest, Some(target));
+
+        // E est ignoré pendant qu'un coffre est ouvert ; Échap le ferme et recapture la souris.
+        assert_eq!(handle_session_key(&mut session, KeyCode::KeyE), None);
+        assert_eq!(session.open_chest, Some(target));
+        assert!(!session.inventory_open);
+        assert_eq!(
+            handle_session_key(&mut session, KeyCode::Escape),
+            Some(true)
+        );
+        assert_eq!(session.open_chest, None);
+        assert!(session.input_locked());
+    }
+
+    #[test]
+    fn chest_window_actions_transfer_stacks_and_leave_leftovers() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 4);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Chest.id())
+        );
+        let mut click = InputState::new();
+        click.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &click, 1.0 / 60.0);
+        assert_eq!(session.open_chest, Some(target));
+
+        // Coffre de test : 60 planches puis 40 terres ; inventaire presque plein.
+        let mut state = ChestState::new();
+        state.add_item(ItemId::Planks, 60);
+        state.add_item(ItemId::Dirt, 40);
+        session.chests.insert(target, state);
+        session.player.inventory = Inventory::new();
+        session.player.inventory.add_item(ItemId::Stone, 64 * 35);
+        session.player.inventory.add_item(ItemId::Planks, 60);
+
+        // Clic sur la pile de planches : seules 4 unités entrent, 56 restent dans le coffre.
+        let action = ChestAction {
+            take_from_chest: Some(0),
+            ..Default::default()
+        };
+        assert!(!apply_chest_action(&mut session, &action));
+        assert_eq!(
+            session.chests.get(target).unwrap().slots()[0],
+            Some(ItemStack::new(ItemId::Planks, 56))
+        );
+        assert_eq!(session.player.inventory.count_item(ItemId::Planks), 64);
+
+        // Inventaire vidé : « Tout prendre » récupère tout le coffre.
+        session.player.inventory = Inventory::new();
+        let action = ChestAction {
+            take_all: true,
+            ..Default::default()
+        };
+        assert!(!apply_chest_action(&mut session, &action));
+        assert!(session.chests.get(target).unwrap().is_empty());
+        assert_eq!(session.player.inventory.count_item(ItemId::Planks), 56);
+        assert_eq!(session.player.inventory.count_item(ItemId::Dirt), 40);
+        let (toast, _) = session.toast.as_ref().expect("message de récupération");
+        assert!(toast.contains("Récupéré"), "message : {toast}");
+
+        // Clic sur une pile de l'inventaire : elle passe dans le coffre.
+        session.player.inventory = Inventory::new();
+        session.player.inventory.add_item(ItemId::Log, 20);
+        let action = ChestAction {
+            put_in_chest: Some(0),
+            ..Default::default()
+        };
+        assert!(!apply_chest_action(&mut session, &action));
+        assert_eq!(
+            session.chests.get(target).unwrap().slots()[0],
+            Some(ItemStack::new(ItemId::Log, 20))
+        );
+        assert_eq!(session.player.inventory.count_item(ItemId::Log), 0);
+
+        // Fermeture : le coffre ouvert disparaît et l'action signale la recapture.
+        let action = ChestAction {
+            close: true,
+            ..Default::default()
+        };
+        assert!(apply_chest_action(&mut session, &action));
+        assert_eq!(session.open_chest, None);
+    }
+
+    #[test]
+    fn breaking_chest_drops_every_stack_and_returns_the_chest_item() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 4);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Chest.id())
+        );
+        let mut state = ChestState::new();
+        state.add_item(ItemId::Planks, 12);
+        state.add_item(ItemId::Coal, 5);
+        session.chests.insert(target, state);
+
+        let mut mine = InputState::new();
+        mine.set_mouse_button(MouseButton::Left, true);
+        let mut broken = false;
+        for _ in 0..120 {
+            handle_interactions(&mut session, pose, &mine, 1.0 / 60.0);
+            if session
+                .take_events()
+                .contains(&GameEvent::BreakBlock(Block::Chest))
+            {
+                broken = true;
+                break;
+            }
+            mine.end_frame();
+        }
+        assert!(broken, "le coffre doit être cassé");
+        assert_eq!(
+            session.world.get_block(target.x, target.y, target.z),
+            Block::Air.id()
+        );
+        assert!(!session.chests.contains(target), "entrée retirée de Chests");
+        assert_eq!(
+            session.player.inventory.count_item(ItemId::Chest),
+            1,
+            "l'objet Coffre tombe dans l'inventaire"
+        );
+        assert_eq!(session.drops.len(), 2, "les deux piles tombent au sol");
+        let dropped: Vec<(ItemId, u32)> = session
+            .drops
+            .list()
+            .iter()
+            .map(|drop| (drop.item, drop.count))
+            .collect();
+        assert!(dropped.contains(&(ItemId::Planks, 12)));
+        assert!(dropped.contains(&(ItemId::Coal, 5)));
+    }
+
+    #[test]
+    fn placing_a_chest_registers_an_empty_state() {
+        let (mut session, pose) = sky_session();
+        let target = IVec3::new(8, 61, 4);
+        assert!(
+            session
+                .world
+                .set_block(target.x, target.y, target.z, Block::Stone.id())
+        );
+        session.player.inventory.add_item(ItemId::Chest, 1);
+        let mut place = InputState::new();
+        place.set_mouse_button(MouseButton::Right, true);
+        handle_interactions(&mut session, pose, &place, 1.0 / 60.0);
+        let placed = IVec3::new(8, 61, 5);
+        assert_eq!(
+            session.world.get_block(placed.x, placed.y, placed.z),
+            Block::Chest.id()
+        );
+        assert!(session.chests.contains(placed));
+        assert!(
+            session.chests.get(placed).unwrap().is_empty(),
+            "un coffre posé par le joueur démarre vide"
+        );
+        assert_eq!(session.player.inventory.count_item(ItemId::Chest), 0);
+    }
+
+    #[test]
+    fn saving_and_loading_session_restores_chests() {
+        let temp = TempDir::new("chests");
+        let saves = SaveManager::new(&temp.0);
+        let mut session = test_session();
+        let pos = IVec3::new(10, 40, 10);
+        let mut state = ChestState::new();
+        state.add_item(ItemId::Coal, 7);
+        state.add_item(ItemId::RawGold, 2);
+        session.chests.insert(pos, state.clone());
+        save_session(&mut session, &saves);
+        let dir = session.dir_name.clone().expect("dossier de sauvegarde");
+        assert_eq!(
+            session.save_status.as_ref().map(|(text, _)| text.as_str()),
+            Some("Partie sauvegardée")
+        );
+        let loaded = crate::gameplay::load_game(&saves, &dir, 2).unwrap();
+        assert_eq!(loaded.chests, session.chests.to_save());
+        let restored = session_from_loaded(loaded, 8.0, 900.0);
+        assert_eq!(restored.chests.get(pos), Some(&state));
+        assert_eq!(restored.chests.len(), 1);
     }
 }
