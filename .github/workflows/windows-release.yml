@@ -49,13 +49,15 @@ jobs:
           body: |
             Version Windows 64 bits d'Astralith (${{ github.ref_name }}).
 
-            ## Nouveautés de la v0.3.0 — Monde plus riche
-            - Biomes : forêt, clairière, collines, montagnes et désert, avec transitions douces et spawn protégé.
-            - Eau statique transparente : plages, mer, rivières et lacs ; nage avec `Espace` pour remonter.
-            - Grottes 3D et filons de charbon, fer, cuivre et or (ressources brutes, sans fusion en v0.3.0).
-            - Ruines, camps et villages ; coffres de 27 cases avec butin déterministe et sauvegarde.
-            - Génération asynchrone des chunks et HUD debug `F3` (FPS, temps de trame, chunks, streaming, rendu).
-            - Les anciens mondes v0.1.x et v0.2.0 gardent leur terrain d'origine ; l'eau ne coule pas encore.
+            ## Nouveautés de la v0.3.1 — Refonte des interfaces (correctif)
+            - Thème global sombre aux accents violet et or, icônes vectorielles et transitions animées.
+            - Menu principal avec décor 3D, logo animé et boutons en pierre.
+            - Création de monde configurable : nom, graine (ou tirage aléatoire), heure de départ, durée du jour, distance de rendu et aperçu animé.
+            - Écran de chargement animé avec progression réelle du streaming et du maillage.
+            - Établi repensé : recettes par catégorie, recettes des matériaux consultables, origines des ressources et fabrication par lot (`Fabriquer` / `Max`).
+            - Statistiques, options, mondes, coffre, pause et mort harmonisés ; le HUD s'efface quand un panneau est ouvert.
+            - Correctifs : progression de chargement terminée et comptage des fabrications par lot.
+            - Les sauvegardes des versions précédentes restent lisibles.
 
             ## Téléchargement
             Téléchargez `astralith.exe` ci-dessous et lancez-le. Rust n'est pas nécessaire.

@@ -210,17 +210,19 @@ interface egui, dans une seule passe de rendu, puis `queue.submit` et `queue.pre
   fabrication, dégâts, ramassage, repas, nourrissage, tonte, naissance, créatures) à des clips WAV intégrés
   dans l'exécutable (`include_bytes!`). Ambiances et musiques jour/nuit se remplacent par fondu enchaîné
   selon l'horloge du monde. Tous les WAV sont générés par `tools/generate_audio.py`.
-- `ui` : menu principal (Nouvelle partie, Mondes, Paramètres, Quitter), HUD (santé, faim, énergie,
-  réticule, barre rapide, horloge et période, aides), écran des mondes (vignettes procédurales issues de la
-  graine et de l'heure, chargement, suppression avec confirmation), écran des paramètres (graphismes,
-  audio, commandes, application immédiate), menu pause, inventaire et artisanat, fenêtre de coffre
-  (`chest_window`), écran de mort. Le HUD debug (`debug_overlay`, `DebugInfo`) s'affiche avec F3 en police
-  monospace au-dessus de la barre rapide : FPS et temps de trame, chunks et streaming, triangles et appels
-  de dessin, temps de simulation/streaming/maillage/envoi GPU, position, chunk, biome, graine et version du
-  générateur. Le formatage est testé et remplace les valeurs non finies par zéro.
-- `app` : écrans `MainMenu`, `Worlds`, `Settings`, `Playing` et paramètres en jeu ouverts par-dessus la
-  pause ; application des réglages à chaud (audio, VSync, rayon de streaming) et enregistrement de la
-  configuration ; sauvegarde unique à la sortie. `Session` porte les coffres ouverts et la version du
+- `ui` : module `theme` (palette sombre violet/or, logo animé, icônes vectorielles et boutons en pierre),
+  `menus` (menu principal avec décor 3D, création de monde avec aperçu animé, chargement animé,
+  paramètres, statistiques, mondes avec vignettes procédurales et suppression confirmée, pause et mort)
+  et `ingame` (HUD santé, faim, énergie, réticule, barre rapide, horloge et aides ; établi avec recettes par
+  catégorie, navigation vers les recettes de matériaux, origines des ressources et fabrication par lot ;
+  coffre compact `chest_window`). Le HUD s'efface quand l'établi, le coffre ou l'écran de mort est ouvert.
+  Le HUD debug (`debug_overlay`, `DebugInfo`) s'affiche avec F3 en police monospace au-dessus de la barre
+  rapide : FPS et temps de trame, chunks et streaming, triangles et appels de dessin, temps de
+  simulation/streaming/maillage/envoi GPU, position, chunk, biome, graine et version du générateur. Le
+  formatage est testé et remplace les valeurs non finies par zéro.
+- `app` : écrans `MainMenu`, `Worlds`, `NewWorld`, `Settings`, `Statistics`, `Playing` et paramètres en jeu
+  ouverts par-dessus la pause ; application des réglages à chaud (audio, VSync, rayon de streaming) et
+  enregistrement de la configuration ; sauvegarde unique à la sortie. `Session` porte les coffres ouverts et la version du
   générateur ; `StreamingRuntime` possède le pool de threads, les budgets par trame et le repli synchrone.
   La touche F3 (`GameApp::show_debug`) est active en jeu, en pause et pendant le chargement, mais pas dans
   les menus. `loading_step` et `update_session` mesurent le streaming, le maillage CPU et l'envoi GPU pour

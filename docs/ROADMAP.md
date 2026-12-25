@@ -36,6 +36,16 @@ Plan détaillé : [PLAN_V0.3.md](PLAN_V0.3.md).
 - [x] Structures : ruines, camps, villages ; coffres et butin.
 - [x] Génération asynchrone sur threads + mesure des performances (HUD debug F3).
 
+## v0.3.1 — Refonte des interfaces (correctif)
+
+- [x] Thème global sombre aux accents violet et or, icônes vectorielles et transitions animées.
+- [x] Menu principal avec décor 3D, logo animé et boutons en pierre.
+- [x] Création de monde configurable : nom, graine, heure de départ, durée du jour, distance de rendu et aperçu animé.
+- [x] Écran de chargement animé avec progression réelle du streaming et du maillage.
+- [x] Établi repensé : recettes par catégorie, recettes des matériaux consultables, origines des ressources et fabrication par lot.
+- [x] Statistiques, options, mondes, coffre, pause et mort harmonisés ; HUD masqué quand un panneau est ouvert.
+- [x] Correction de la progression de chargement et du comptage des fabrications par lot.
+
 ## v0.4.0 — RPG et combat
 
 - [ ] Expérience, niveaux, points de compétence.

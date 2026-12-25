@@ -8,10 +8,11 @@ Le projet est un prototype jeune mais réel : monde procédural par biomes (for�
 montagnes, désert), plages, mer, rivières et lacs, eau transparente et nage, grottes 3D et minerais,
 structures (ruines, camps, villages) avec coffres et butin, génération asynchrone sur threads, chunks
 16×16×16, caméra troisième personne, personnage animé, minage et construction de blocs, inventaire,
-artisanat, créatures, élevage, survie (faim, énergie, nourriture), cycle jour/nuit, audio, menus de
-paramètres et de mondes, sauvegarde, HUD debug (F3).
+artisanat, créatures, élevage, survie (faim, énergie, nourriture), cycle jour/nuit, audio, interface
+refondue (menu animé, création de monde configurable, chargement animé, établi avec recettes des
+matériaux, statistiques), sauvegarde, HUD debug (F3).
 
-> État : `v0.3.0` — « Monde plus riche ». Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
+> État : `v0.3.1` — « Refonte des interfaces » (correctif de la v0.3.0). Voir les [Releases](https://github.com/RudyOfficiel/3D-Voxel/releases) pour l'exécutable Windows et [docs/ROADMAP.md](docs/ROADMAP.md) pour la suite.
 
 ## Prérequis (Windows)
 
@@ -85,6 +86,21 @@ le terminal qui lance le jeu (cmd ou PowerShell). Un double-clic n'ouvre que la 
 
 L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **établi** posé dans le monde.
 
+## Interface
+
+- **Menu principal** : décor 3D au crépuscule, logo animé, boutons en pierre et accès aux mondes, à la
+  création de monde, aux paramètres et à la sortie.
+- **Création de monde** : nom, graine (ou tirage aléatoire), heure de départ, durée du jour et distance de
+  rendu, avec un aperçu animé (château, relief, heure). Les réglages sont enregistrés dans la configuration.
+- **Chargement** : écran animé (gemme, cubes en orbite, paysage voxel, conseils) et progression réelle du
+  streaming et du maillage.
+- **Établi et inventaire** : recettes classées par catégorie, consultation de la recette de chaque
+  matériau (fil d'Ariane et retour), chaîne de fabrication, origine des ressources et fabrication par lot
+  (`Fabriquer` / `Max`).
+- **Autres écrans** : listes des mondes et statistiques avec défilement, coffre compact, pause et mort
+  harmonisés. Le HUD s'efface quand l'établi, le coffre ou l'écran de mort est ouvert.
+- **Thème** : cartes sombres, accents violet et or, icônes vectorielles et transitions animées.
+
 ## Monde et exploration
 
 - **Biomes** : forêt, clairière, collines, montagnes et désert, avec plages, mer, rivières et lacs. Le
@@ -93,7 +109,7 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
 - **Eau et nage** : l'eau est un bloc transparent mais **statique** : casser un bloc voisin ne la fait pas
   couler. Elle ne bloque pas les déplacements. Dans l'eau, la vitesse et la gravité baissent, la course est
   désactivée et `Espace` fait remonter ; près d'une berge, `Espace` aide à sortir sur la terre ferme. La
-  nage consomme un peu d'énergie. Il n'y a ni noyade ni jauge d'oxygène en v0.3.0. Poser un bloc dans une
+  nage consomme un peu d'énergie. Il n'y a ni noyade ni jauge d'oxygène en v0.3.1. Poser un bloc dans une
   case d'eau remplace l'eau. Les créatures évitent l'eau ou flottent pour regagner la terre, et les objets
   tombés au fond restent ramassables.
 - **Grottes et minerais** : des galeries et des salles se creusent entre `y = 2` et la surface moins six
@@ -126,6 +142,8 @@ L'artisanat avancé (outils, viande cuite) demande de se trouver près d'un **é
 
 ## Paramètres et mondes
 
+- **Création de monde** : nom, graine, heure de départ, durée du jour et distance de rendu ; la graine
+  peut être tirée au hasard et un aperçu animé montre le monde avant sa création.
 - **Paramètres** (depuis le menu principal ou le menu pause) : distance de rendu (2 à 16 chunks), VSync,
   champ de vision, volumes général/musique/effets/ambiances avec coupure, sensibilité de la souris. Les
   réglages s'appliquent en direct et sont enregistrés dans `aube_config.toml` en quittant l'écran ou le jeu.
@@ -161,7 +179,7 @@ aube-engine/
 │       ├── chests.rs    coffres de 27 cases, butin déterministe, sauvegarde
 │       ├── gameplay/    créatures, élevage, tonte, interactions, objets au sol, sauvegarde
 │       ├── app/         application, session, runtime de streaming asynchrone
-│       └── ui/          HUD, HUD debug F3, menus, paramètres, mondes, inventaire, coffre (egui)
+│       └── ui/          thème, menu, création de monde, chargement, HUD, établi, coffre et autres écrans (egui)
 ├── assets/          sons et musiques WAV générés (tools/generate_audio.py), autres ressources
 ├── tools/           generate_audio.py (synthèse procédurale des sons et musiques)
 ├── docs/            VISION.md, ARCHITECTURE.md, ROADMAP.md, PLAN_V0.3.md
@@ -181,8 +199,9 @@ Les tests couvrent la logique indépendante du GPU : chunks et maillage (opaque 
 streaming asynchrone (déterminisme, epochs, threads), physique et nage, raycast, caméra, inventaire,
 artisanat, coffres et butin, audio (volumes, fondus, clips WAV), cycle jour/nuit et ciel, survie, nourriture,
 élevage et tonte des Sylvains, apparition nocturne des Ronciers, paramètres, suppression des mondes,
-sauvegarde et compatibilité des parties v0.1.x et v0.2.0, statistiques de rendu `RenderStats`,
-`FrameMetrics` et formatage du HUD F3. Le test `noop` valide en plus les shaders WGSL, les pipelines (y
+sauvegarde et compatibilité des parties v0.1.x et v0.2.0, interface (thème, menu, création de monde,
+chargement, établi, coffre, mort), progression du chargement et fabrication par lot, statistiques de rendu
+`RenderStats`, `FrameMetrics` et formatage du HUD F3. Le test `noop` valide en plus les shaders WGSL, les pipelines (y
 compris l'eau) et les groupes de liaisons via le backend sans GPU de wgpu.
 
 ### Vérifications réellement effectuées
@@ -192,11 +211,11 @@ Dernière exécution dans l'environnement de développement (conteneur Linux) :
 | Commande | Résultat |
 | --- | --- |
 | `cargo fmt --all -- --check` | OK |
-| `cargo test --workspace --features aube-engine/noop --locked` | 148 tests moteur + 2 tests noop + 132 tests jeu : **282 réussis, 0 échec** |
+| `cargo test --workspace --features aube-engine/noop --locked` | 148 tests moteur + 2 tests noop + 144 tests jeu : **294 réussis, 0 échec** |
 | `cargo check --workspace --locked` (Linux) et cibles Windows gnu / msvc | OK |
-| `cargo clippy --workspace --all-targets --features aube-engine/noop --locked` | 0 erreur ; 7 avertissements moteur et 11/12 selon cibles jeu, inchangés |
-| `cargo build --release -p aube-game --locked` | binaire `target/release/astralith` produit (Linux, 24 991 064 octets) |
-| `./target/release/astralith --version` | `astralith 0.3.0` |
+| `cargo clippy --workspace --all-targets --features aube-engine/noop --locked` | 0 erreur ; 7/9 avertissements moteur et 8/9 jeu selon les cibles (jeu en baisse depuis 11/12) |
+| `cargo build --release -p aube-game --locked` | binaire `target/release/astralith` produit (Linux, 25 212 752 octets) |
+| `./target/release/astralith --version` | `astralith 0.3.1` |
 
 ### Mesures de la génération asynchrone (étape E)
 
@@ -215,10 +234,12 @@ streaming et les temps de trame.
 ### Contrôle headless
 
 **Vérifié sous Xvfb avec rendu logiciel (Mesa lavapipe, Vulkan)** : lancement de l'exécutable release,
-menu principal, écran des mondes (vignettes, défilement, confirmation de suppression), écran des paramètres
-en 1280×720 et 960×540 ; chargement d'un monde (HUD santé/faim/énergie, horloge et créatures), mort et
-réapparition, sauvegarde automatique ; HUD F3 en chargement et en jeu ; monde v0.3.0 avec biomes, eau et
-nage, grottes et minerais, structures et coffres ouverts, sauvegarde et rechargement.
+menu principal, création de monde, écran de chargement, écran des mondes (vignettes, défilement,
+confirmation de suppression), paramètres et statistiques en 1280×720 et 960×540 ; chargement d'un monde
+(HUD santé/faim/énergie, horloge et créatures), HUD masqué quand l'établi, le coffre ou l'écran de mort
+est ouvert, établi et navigation vers les recettes de matériaux, coffre, pause, mort et réapparition,
+sauvegarde automatique ; HUD F3 en chargement et en jeu ; monde avec biomes, eau et nage, grottes et
+minerais, structures et coffres ouverts, sauvegarde et rechargement.
 **Non vérifié dans cet environnement** : une vraie carte graphique, un poste Windows physique
 (l'exécutable Windows est compilé et testé par GitHub Actions, mais il n'est pas lancé ici), une sortie
 audio réelle (aucun périphérique audio dans le conteneur : le jeu tourne en mode silencieux) et les
@@ -231,7 +252,7 @@ par les tests unitaires).
   Sections `[window]` (titre, taille), `[graphics]` (VSync, distance de rendu, champ de vision), `[audio]`
   (volumes et coupures), `[world]` (durée du jour, heure de départ) et `[controls]` (sensibilité souris).
   Les sections absentes des anciens fichiers v0.1 prennent les valeurs par défaut. Format inchangé en
-  v0.3.0.
+  v0.3.1.
 - `saves\<monde>\` : `world.json` (métadonnées, empreinte CRC, heure du monde `time_of_day` optionnelle et
   `generator_version` optionnelle, 1 par défaut pour les anciens mondes), `blocks.bin` (blocs modifiés,
   identifiants `u16` 0 à 16), `player.json` (position, inventaire, santé, faim, énergie, créatures et
