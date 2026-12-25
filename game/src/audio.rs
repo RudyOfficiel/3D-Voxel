@@ -164,7 +164,7 @@ pub fn step_sound(block: Block) -> &'static str {
         Block::Grass => "step_grass",
         Block::Dirt => "step_dirt",
         Block::Sand => "step_sand",
-        Block::Stone | Block::Bedrock => "step_stone",
+        Block::Stone | Block::Bedrock | Block::Sandstone => "step_stone",
         Block::Log | Block::Planks | Block::CraftingTable => "step_wood",
         Block::Leaves => "step_leaves",
         Block::Air => "step_dirt",
@@ -174,7 +174,7 @@ pub fn step_sound(block: Block) -> &'static str {
 /// Son de casse correspondant au bloc cassé.
 pub fn break_sound(block: Block) -> &'static str {
     match block {
-        Block::Stone | Block::Bedrock => "break_stone",
+        Block::Stone | Block::Bedrock | Block::Sandstone => "break_stone",
         Block::Log | Block::Planks | Block::CraftingTable => "break_wood",
         _ => "break_soft",
     }
@@ -183,7 +183,7 @@ pub fn break_sound(block: Block) -> &'static str {
 /// Son de pose correspondant au bloc posé.
 pub fn place_sound(block: Block) -> &'static str {
     match block {
-        Block::Stone | Block::Bedrock => "place_stone",
+        Block::Stone | Block::Bedrock | Block::Sandstone => "place_stone",
         Block::Log | Block::Planks | Block::CraftingTable => "place_wood",
         _ => "place_soft",
     }

@@ -17,6 +17,7 @@ pub enum ItemId {
     Dirt,
     Stone,
     Sand,
+    Sandstone,
     Log,
     Leaves,
     Planks,
@@ -35,10 +36,11 @@ pub enum ItemId {
 impl ItemId {
     /// Tous les objets, dans l'ordre d'affichage (tests et outillage).
     #[allow(dead_code)]
-    pub const ALL: [ItemId; 16] = [
+    pub const ALL: [ItemId; 17] = [
         ItemId::Dirt,
         ItemId::Stone,
         ItemId::Sand,
+        ItemId::Sandstone,
         ItemId::Log,
         ItemId::Leaves,
         ItemId::Planks,
@@ -59,6 +61,7 @@ impl ItemId {
             ItemId::Dirt => "Terre",
             ItemId::Stone => "Pierre",
             ItemId::Sand => "Sable",
+            ItemId::Sandstone => "Grès",
             ItemId::Log => "Bois",
             ItemId::Leaves => "Feuilles",
             ItemId::Planks => "Planches",
@@ -91,6 +94,7 @@ impl ItemId {
             ItemId::Dirt => Some(Block::Dirt),
             ItemId::Stone => Some(Block::Stone),
             ItemId::Sand => Some(Block::Sand),
+            ItemId::Sandstone => Some(Block::Sandstone),
             ItemId::Log => Some(Block::Log),
             ItemId::Leaves => Some(Block::Leaves),
             ItemId::Planks => Some(Block::Planks),
@@ -106,6 +110,7 @@ impl ItemId {
             Block::Grass | Block::Dirt => Some(ItemId::Dirt),
             Block::Stone => Some(ItemId::Stone),
             Block::Sand => Some(ItemId::Sand),
+            Block::Sandstone => Some(ItemId::Sandstone),
             Block::Log => Some(ItemId::Log),
             Block::Leaves => Some(ItemId::Leaves),
             Block::Planks => Some(ItemId::Planks),
@@ -131,6 +136,7 @@ impl ItemId {
             ItemId::Dirt => tile::DIRT,
             ItemId::Stone => tile::STONE,
             ItemId::Sand => tile::SAND,
+            ItemId::Sandstone => tile::SANDSTONE,
             ItemId::Log => tile::LOG_SIDE,
             ItemId::Leaves => tile::LEAVES,
             ItemId::Planks => tile::PLANKS,

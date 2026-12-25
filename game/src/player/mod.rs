@@ -177,10 +177,11 @@ impl Player {
             Block::Planks | Block::CraftingTable => 0.60,
             Block::Log => 0.90,
             Block::Stone => 1.25,
+            Block::Sandstone => 1.05,
             Block::Air | Block::Bedrock => return f32::INFINITY,
         };
         match (self.held_item(), block) {
-            (Some(ItemId::StonePickaxe), Block::Stone) => base * 0.45,
+            (Some(ItemId::StonePickaxe), Block::Stone | Block::Sandstone) => base * 0.45,
             (Some(ItemId::StoneAxe), Block::Log | Block::Planks | Block::CraftingTable) => {
                 base * 0.5
             }
@@ -379,11 +380,13 @@ mod tests {
         let mut sprinter = Player::new(spawn);
         let mut input = InputState::new();
         input.set_key(KeyCode::KeyW, true);
-        for _ in 0..90 {
+        // Courte durée : sur le terrain v0.3, une pente ou un arbre peut bloquer la course
+        // au-delà de la clairière de spawn.
+        for _ in 0..30 {
             walker.update(1.0 / 60.0, &input, true, 0.0, &world);
         }
         input.set_key(KeyCode::ShiftLeft, true);
-        for _ in 0..90 {
+        for _ in 0..30 {
             sprinter.update(1.0 / 60.0, &input, true, 0.0, &world);
         }
         let walk_speed = Vec2::new(walker.velocity.x, walker.velocity.z).length();

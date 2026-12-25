@@ -17,6 +17,8 @@ pub enum Block {
     Planks = 7,
     CraftingTable = 8,
     Bedrock = 9,
+    /// Grès du sous-sol désertique (v0.3.0).
+    Sandstone = 15,
 }
 
 /// Faces d'un cube voxel. L'ordre fixe l'indexation des tables de maillage.
@@ -108,9 +110,10 @@ pub mod tile {
     pub const BERRIES: u8 = 34;
     pub const RAW_MEAT: u8 = 35;
     pub const COOKED_MEAT: u8 = 36;
+    pub const SANDSTONE: u8 = 37;
 
     /// Nombre de tuiles peintes dans l'atlas.
-    pub const TILE_COUNT: u8 = 37;
+    pub const TILE_COUNT: u8 = 38;
 
     /// Dimensions de l'atlas.
     pub const ATLAS_COLS: u32 = 8;
@@ -134,6 +137,7 @@ impl Block {
             7 => Some(Block::Planks),
             8 => Some(Block::CraftingTable),
             9 => Some(Block::Bedrock),
+            15 => Some(Block::Sandstone),
             _ => None,
         }
     }
@@ -143,7 +147,7 @@ impl Block {
     }
 
     /// Tous les blocs placer par le joueur (hors air et roche-mère).
-    pub const PLACEABLE: [Block; 8] = [
+    pub const PLACEABLE: [Block; 9] = [
         Block::Grass,
         Block::Dirt,
         Block::Stone,
@@ -152,6 +156,7 @@ impl Block {
         Block::Leaves,
         Block::Planks,
         Block::CraftingTable,
+        Block::Sandstone,
     ];
 
     /// Vrai si le bloc occupe son volume (tous sauf l'air dans cette version).
@@ -194,6 +199,7 @@ impl Block {
                 _ => TABLE_SIDE,
             },
             Block::Bedrock => BEDROCK,
+            Block::Sandstone => SANDSTONE,
         }
     }
 
@@ -210,6 +216,7 @@ impl Block {
             Block::Planks => "Planches",
             Block::CraftingTable => "Établi",
             Block::Bedrock => "Socle",
+            Block::Sandstone => "Grès",
         }
     }
 }
@@ -232,10 +239,15 @@ mod tests {
 
     #[test]
     fn ids_round_trip() {
-        for id in 0..=9u16 {
+        for id in (0..=9u16).chain(std::iter::once(15)) {
             let block = Block::from_id(id).unwrap();
             assert_eq!(block.id(), id);
         }
+        // Identifiants réservés (eau, minerais) pas encore utilisés à l'étape A.
+        for id in 10..=14u16 {
+            assert!(Block::from_id(id).is_none());
+        }
+        assert_eq!(Block::from_id(15), Some(Block::Sandstone));
         assert!(Block::from_id(999).is_none());
     }
 

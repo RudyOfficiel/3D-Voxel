@@ -15,6 +15,9 @@ use thiserror::Error;
 
 use crate::voxel::block::Block;
 use crate::world::day_night::normalize_hour;
+use crate::world::generator::{
+    GENERATOR_VERSION, LEGACY_GENERATOR_VERSION, is_supported_generator_version,
+};
 
 /// Version du format de sauvegarde.
 pub const SAVE_FORMAT_VERSION: u32 = 1;
@@ -48,6 +51,14 @@ pub struct WorldHeader {
     /// Absente des sauvegardes v0.1.x (`None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_of_day: Option<f32>,
+    /// Version du générateur de terrain utilisée par le monde (v0.3.0).
+    /// Absente des sauvegardes v0.1.x et v0.2.x : la valeur par défaut est 1 (générateur figé).
+    #[serde(default = "default_generator_version")]
+    pub generator_version: u32,
+}
+
+fn default_generator_version() -> u32 {
+    LEGACY_GENERATOR_VERSION
 }
 
 /// Ramène une heure sauvegardée dans `0..24` ; une valeur absente ou non finie devient `None`.
@@ -235,10 +246,12 @@ impl SaveManager {
         self.save_world_with_time(name, seed, blocks, player_json, None, dir_name)
     }
 
-    /// Enregistre un monde avec l'heure de son cycle jour/nuit (`time_of_day`, 0..24).
+    /// Enregistre un monde avec l'heure de son cycle jour/nuit (`time_of_day`, 0..24) et le
+    /// générateur courant (`GENERATOR_VERSION`).
     ///
-    /// L'heure est écrite dans `world.json` ; les anciennes sauvegardes sans ce champ restent
-    /// lisibles (`time_of_day` vaut alors `None`).
+    /// L'heure et la version du générateur sont écrites dans `world.json` ; les anciennes
+    /// sauvegardes sans ces champs restent lisibles (`time_of_day` vaut `None`, la version du
+    /// générateur vaut 1).
     pub fn save_world_with_time(
         &self,
         name: &str,
@@ -248,6 +261,36 @@ impl SaveManager {
         time_of_day: Option<f32>,
         dir_name: Option<&str>,
     ) -> Result<String, SaveError> {
+        self.save_world_with_meta(
+            name,
+            seed,
+            blocks,
+            player_json,
+            time_of_day,
+            GENERATOR_VERSION,
+            dir_name,
+        )
+    }
+
+    /// Enregistre un monde avec l'heure et la version du générateur de terrain.
+    ///
+    /// `generator_version` doit être prise en charge (1 = anciens mondes, 2 = v0.3.0).
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_world_with_meta(
+        &self,
+        name: &str,
+        seed: u64,
+        blocks: &[BlockModification],
+        player_json: &[u8],
+        time_of_day: Option<f32>,
+        generator_version: u32,
+        dir_name: Option<&str>,
+    ) -> Result<String, SaveError> {
+        if !is_supported_generator_version(generator_version) {
+            return Err(SaveError::Corrupted(format!(
+                "version de générateur {generator_version} non prise en charge"
+            )));
+        }
         let dir_name = match dir_name {
             Some(existing) => existing.to_string(),
             None => self.unique_slug(name),
@@ -284,6 +327,7 @@ impl SaveManager {
             block_count: blocks.len() as u32,
             blocks_crc32: blocks_crc,
             time_of_day: sanitize_saved_hour(time_of_day),
+            generator_version,
         };
         let header_bytes = serde_json::to_vec_pretty(&header)
             .map_err(|err| SaveError::Corrupted(format!("world.json : {err}")))?;
@@ -323,6 +367,12 @@ impl SaveManager {
             return Err(SaveError::Corrupted(format!(
                 "version de sauvegarde {} non prise en charge (attendue : <= {})",
                 header.version, SAVE_FORMAT_VERSION
+            )));
+        }
+        if !is_supported_generator_version(header.generator_version) {
+            return Err(SaveError::Corrupted(format!(
+                "version de générateur {} non prise en charge (attendues : 1 ou {})",
+                header.generator_version, GENERATOR_VERSION
             )));
         }
 
@@ -768,6 +818,47 @@ mod tests {
             .unwrap();
         let (header, _, _) = saves.load_world(&dir).unwrap();
         assert_eq!(header.time_of_day, None);
+    }
+
+    #[test]
+    fn generator_version_round_trips_and_old_headers_default_to_legacy() {
+        let temp = TempDir::new("genversion");
+        let saves = SaveManager::new(&temp.0);
+
+        // Sauvegarde avec le générateur courant.
+        let dir = saves
+            .save_world_with_time("Monde", 7, &[], b"{}", None, None)
+            .unwrap();
+        let (header, _, _) = saves.load_world(&dir).unwrap();
+        assert_eq!(header.generator_version, GENERATOR_VERSION);
+
+        // Ancien world.json (v0.2.0) : pas de champ generator_version -> générateur 1.
+        let header_path = saves.world_dir(&dir).join("world.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&header_path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("generator_version");
+        fs::write(&header_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let (old_header, _, _) = saves.load_world(&dir).unwrap();
+        assert_eq!(old_header.generator_version, LEGACY_GENERATOR_VERSION);
+
+        // Version explicite 1 conservée.
+        let dir_legacy = saves
+            .save_world_with_meta("Ancien", 7, &[], b"{}", None, 1, None)
+            .unwrap();
+        let (header, _, _) = saves.load_world(&dir_legacy).unwrap();
+        assert_eq!(header.generator_version, 1);
+
+        // Versions inconnues refusées à l'écriture et à la lecture.
+        assert!(matches!(
+            saves.save_world_with_meta("Futur", 7, &[], b"{}", None, 99, None),
+            Err(SaveError::Corrupted(_))
+        ));
+        let mut future: WorldHeader =
+            serde_json::from_slice(&fs::read(&header_path).unwrap()).unwrap();
+        future.generator_version = 99;
+        fs::write(&header_path, serde_json::to_vec(&future).unwrap()).unwrap();
+        let err = saves.load_world(&dir).unwrap_err();
+        assert!(matches!(err, SaveError::Corrupted(_)), "{err}");
     }
 
     #[test]

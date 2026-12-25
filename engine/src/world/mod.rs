@@ -8,8 +8,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use glam::{IVec3, Vec3};
 
 pub use generator::{
-    BEACH_HEIGHT, Biome, MAX_SURFACE_HEIGHT, SPAWN_X, SPAWN_Z, WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS,
-    WorldGen,
+    BEACH_HEIGHT, Biome, GENERATOR_VERSION, LEGACY_GENERATOR_VERSION, MAX_SURFACE_HEIGHT,
+    SEA_LEVEL, SPAWN_X, SPAWN_Z, WORLD_HEIGHT, WORLD_HEIGHT_CHUNKS, WorldGen,
+    is_supported_generator_version,
 };
 
 use crate::voxel::block::{Block, BlockId, is_solid_id};
@@ -45,11 +46,23 @@ pub struct World {
 }
 
 impl World {
-    /// Crée un monde vide (aucun chunk chargé) ; appeler [`World::update_streaming`] ensuite.
+    /// Crée un monde vide (aucun chunk chargé) avec le générateur courant.
+    ///
+    /// Appeler [`World::update_streaming`] ensuite.
     pub fn new(name: impl Into<String>, seed: u64, chunk_radius: i32) -> Self {
+        Self::new_versioned(name, seed, chunk_radius, GENERATOR_VERSION)
+    }
+
+    /// Crée un monde vide avec une version précise du générateur (1 = anciens mondes, 2 = v0.3).
+    pub fn new_versioned(
+        name: impl Into<String>,
+        seed: u64,
+        chunk_radius: i32,
+        generator_version: u32,
+    ) -> Self {
         Self {
             name: name.into(),
-            generator: WorldGen::new(seed),
+            generator: WorldGen::new_versioned(seed, generator_version),
             chunks: HashMap::new(),
             modifications: HashMap::new(),
             dirty_meshes: HashSet::new(),
@@ -69,7 +82,19 @@ impl World {
         chunk_radius: i32,
         modifications: impl IntoIterator<Item = (IVec3, BlockId)>,
     ) -> Self {
-        let mut world = Self::new(name, seed, chunk_radius);
+        Self::restore_versioned(name, seed, chunk_radius, GENERATOR_VERSION, modifications)
+    }
+
+    /// Comme [`World::restore`], en choisissant la version du générateur enregistrée dans la
+    /// sauvegarde (1 pour les mondes v0.1/v0.2, 2 pour les mondes v0.3).
+    pub fn restore_versioned(
+        name: impl Into<String>,
+        seed: u64,
+        chunk_radius: i32,
+        generator_version: u32,
+        modifications: impl IntoIterator<Item = (IVec3, BlockId)>,
+    ) -> Self {
+        let mut world = Self::new_versioned(name, seed, chunk_radius, generator_version);
         for (pos, id) in modifications {
             world.record_modification(pos, id);
         }
@@ -96,6 +121,11 @@ impl World {
 
     pub fn generator(&self) -> &WorldGen {
         &self.generator
+    }
+
+    /// Version du générateur de ce monde (1 = ancien, 2 = v0.3).
+    pub fn generator_version(&self) -> u32 {
+        self.generator.version()
     }
 
     pub fn chunk_radius(&self) -> i32 {

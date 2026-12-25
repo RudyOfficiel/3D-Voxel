@@ -28,6 +28,8 @@ suivant. Les fonctionnalités d'un jalon sont livrées ensemble, pas à moitié.
 
 ## v0.3.0 — Monde plus riche
 
+Plan détaillé : [PLAN_V0.3.md](PLAN_V0.3.md).
+
 - [ ] Biomes : forêt, clairière, collines, montagnes, désert ; transitions par bruit de température/humidité.
 - [ ] Eau (bloc transparent, nage), rivières et lacs.
 - [ ] Grottes 3D et minerais (charbon, fer, cuivre, or).

@@ -325,6 +325,27 @@ pub fn generate_atlas() -> Vec<u8> {
         };
         shade(base, factor)
     });
+    paint_tile(&mut atlas, SANDSTONE, |x, y| {
+        let n = px_hash(x, y, SANDSTONE as u32, 15);
+        let base = [0.78, 0.67, 0.45];
+        let layer = y / 3;
+        let seam = y % 3 == 0 && px_hash(x, layer, SANDSTONE as u32, 16) < 800;
+        let strata = if (x / 5 + layer + px_hash(x / 5, layer, SANDSTONE as u32, 17) / 500) % 2 == 0
+        {
+            0.93
+        } else {
+            1.04
+        };
+        let grain = if n < 140 {
+            0.86
+        } else if n > 860 {
+            1.10
+        } else {
+            1.0
+        };
+        let factor = strata * grain * if seam { 0.82 } else { 1.0 };
+        shade(base, factor)
+    });
 
     // --- Personnage ---
     paint_tile(&mut atlas, SKIN, |x, y| {

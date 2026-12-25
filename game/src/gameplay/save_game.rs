@@ -52,12 +52,13 @@ pub fn save_game(
     };
     let player_json = serde_json::to_vec_pretty(&game)
         .map_err(|err| SaveError::Corrupted(format!("player.json : {err}")))?;
-    saves.save_world_with_time(
+    saves.save_world_with_meta(
         world.name(),
         world.seed(),
         &blocks,
         &player_json,
         Some(clock.hour()),
+        world.generator_version(),
         dir_name,
     )
 }
@@ -74,7 +75,13 @@ pub fn load_game(
         .into_iter()
         .map(|(x, y, z, id)| (IVec3::new(x, y, z), id))
         .collect::<Vec<_>>();
-    let world = World::restore(header.name, header.seed, chunk_radius, modifications);
+    let world = World::restore_versioned(
+        header.name,
+        header.seed,
+        chunk_radius,
+        header.generator_version,
+        modifications,
+    );
     let (player, creatures) = if let Ok(game) = serde_json::from_slice::<GameSave>(&player_bytes) {
         (Some(game.player), game.creatures)
     } else if let Ok(player) = serde_json::from_slice::<PlayerSave>(&player_bytes) {
@@ -103,6 +110,7 @@ pub fn load_game(
 mod tests {
     use super::*;
     use aube_engine::voxel::block::Block;
+    use aube_engine::voxel::chunk::ChunkPos;
     use glam::Vec3;
     use std::fs;
     use std::path::PathBuf;
@@ -442,5 +450,89 @@ mod tests {
         assert_eq!(sylvain.fed_timer, 0.0);
         assert_eq!(sylvain.breed_cooldown, 0.0);
         assert_eq!(sylvain.growth_timer, 0.0);
+    }
+
+    #[test]
+    fn v020_world_without_generator_version_loads_with_legacy_terrain() {
+        let temp = TempDir::new("legacy-gen");
+        let saves = SaveManager::new(&temp.0);
+        let world = World::new("Monde", 2026, 1);
+        let player = Player::new(world.spawn_point());
+        let creatures = Creatures::new(world.seed());
+        let dir = save_game(
+            &saves,
+            &world,
+            &player,
+            &creatures,
+            &WorldClock::new(8.0, 900.0),
+            None,
+        )
+        .unwrap();
+        assert_eq!(world.generator_version(), 2);
+
+        // Simule un world.json v0.2.0 : pas de champ generator_version.
+        let header_path = saves.world_dir(&dir).join("world.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&header_path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("generator_version");
+        fs::write(&header_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+        let loaded = load_game(&saves, &dir, 1).unwrap();
+        assert_eq!(loaded.world.generator_version(), 1);
+        assert_eq!(loaded.world_time, Some(8.0));
+        let pos = ChunkPos::new(0, 1, 0);
+        let legacy = World::new_versioned("Monde", 2026, 1, 1);
+        let current = World::new_versioned("Monde", 2026, 1, 2);
+        assert_eq!(
+            loaded.world.generator().generate_chunk(pos).blocks(),
+            legacy.generator().generate_chunk(pos).blocks()
+        );
+        assert_ne!(
+            loaded.world.generator().generate_chunk(pos).blocks(),
+            current.generator().generate_chunk(pos).blocks()
+        );
+    }
+
+    #[test]
+    fn new_world_saves_and_restores_generator_version() {
+        let temp = TempDir::new("new-gen");
+        let saves = SaveManager::new(&temp.0);
+        let world = World::new("Monde", 2026, 1);
+        let player = Player::new(world.spawn_point());
+        let creatures = Creatures::new(world.seed());
+        let dir = save_game(
+            &saves,
+            &world,
+            &player,
+            &creatures,
+            &WorldClock::new(8.0, 900.0),
+            None,
+        )
+        .unwrap();
+        let (header, _, _) = saves.load_world(&dir).unwrap();
+        assert_eq!(header.generator_version, 2);
+        let loaded = load_game(&saves, &dir, 1).unwrap();
+        assert_eq!(loaded.world.generator_version(), 2);
+        assert_eq!(
+            loaded
+                .world
+                .generator()
+                .generate_chunk(ChunkPos::new(0, 1, 0))
+                .blocks(),
+            world
+                .generator()
+                .generate_chunk(ChunkPos::new(0, 1, 0))
+                .blocks()
+        );
+
+        // Version de générateur inconnue : chargement refusé.
+        let mut future = header;
+        future.generator_version = 99;
+        fs::write(
+            saves.world_dir(&dir).join("world.json"),
+            serde_json::to_vec(&future).unwrap(),
+        )
+        .unwrap();
+        assert!(load_game(&saves, &dir, 1).is_err());
     }
 }
